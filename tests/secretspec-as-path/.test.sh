@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-daemon_started=0
+manager_started=0
 cleanup() {
-  if (( daemon_started )); then
+  if (( manager_started )); then
     devenv processes down || true
   fi
 }
@@ -41,16 +41,31 @@ test "$(cat "$other_path")" = "other-store-key"
 devenv shell -- bash -c 'test "$(cat "$TLS_KEY_PATH")" = "production-key"; printf "%s\n" "$TLS_KEY_PATH" > exec-key-path'
 
 # A detached manager must take over the launching CLI's lease.
-devenv up -d
-daemon_started=1
-for _ in {1..100}; do
-  test ! -f daemon-key-path || break
-  sleep 0.1
-done
-test -f daemon-key-path
-test "$(cat "$(cat daemon-key-path)")" = "production-key"
-devenv processes down
-daemon_started=0
+check_detached_manager() {
+  local key_path_file=$1
+  shift
+  devenv "$@"
+  manager_started=1
+  for _ in {1..100}; do
+    test ! -s daemon-key-path || break
+    sleep 0.1
+  done
+  mv daemon-key-path "$key_path_file"
+  test "$(cat "$(cat "$key_path_file")")" = "production-key"
+  devenv processes down
+  manager_started=0
+}
+
+check_detached_manager native-key-path up -d
+
+cat > devenv.local.nix <<'NIX'
+{
+  process.manager.implementation = "process-compose";
+}
+NIX
+check_detached_manager compose-up-key-path up -d
+check_detached_manager compose-start-key-path processes start secret-reader
+rm devenv.local.nix
 
 # A daemon must abort before scheduling tasks if the launcher closes its pipe.
 cat > aborted-daemon.json <<'JSON'
@@ -91,7 +106,7 @@ def wait_for_revocation(path):
     assert not os.path.exists(path), f"secret outlived its owner: {path}"
 
 
-for path_file in ["exec-key-path", "daemon-key-path"]:
+for path_file in ["exec-key-path", "native-key-path", "compose-up-key-path", "compose-start-key-path"]:
     with open(path_file) as source:
         wait_for_revocation(source.read().strip())
 

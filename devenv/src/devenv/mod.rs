@@ -3293,7 +3293,13 @@ impl Devenv {
                 log_to_file: options.log_to_file,
                 env: envs,
             };
-            manager.start_background(start_request).await?;
+            manager
+                .start_background_with(start_request, |pid| {
+                    self.secret_files.handoff_to(Some(pid)).wrap_err(
+                        "Failed to hand off SecretSpec files to the detached process manager",
+                    )
+                })
+                .await?;
             Ok(ProcessStartOutcome::Completed)
         } else {
             let command = manager.prepare_follow_command(&processes, &envs).await?;
