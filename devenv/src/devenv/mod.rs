@@ -182,6 +182,9 @@ pub struct DevenvOptions {
     pub expose_secretspec_values_to_nix: bool,
     /// Prepare output filtering only for shells supervised through a PTY.
     pub redact_shell_output: bool,
+    /// Process whose exit revokes anonymous `as_path` files. `None` discovers
+    /// the consuming shell automatically for environment exports.
+    pub secretspec_file_owner: Option<u32>,
     /// Whether a `devenv.nix` project file is required. Commands that operate
     /// outside of a project (e.g. `gc`) set this to `false` so they can run
     /// from any directory.
@@ -244,6 +247,7 @@ impl Default for DevenvOptions {
             is_testing: false,
             expose_secretspec_values_to_nix: true,
             redact_shell_output: false,
+            secretspec_file_owner: Some(std::process::id()),
             require_project_file: true,
         }
     }
@@ -489,6 +493,7 @@ pub struct Devenv {
     // Secretspec resolved data to pass to Nix
     secretspec: OnceCell<ResolvedSecrets>,
     secretspec_redactor: Option<secretspec::Redactor>,
+    secret_files: crate::secret_files::SecretFiles,
     // Port allocator shared with the backend for holding port reservations.
     port_allocator: Arc<PortAllocator>,
 
@@ -582,6 +587,7 @@ impl Devenv {
         let cache_settings = options.cache_settings;
         let secret_settings = options.secret_settings;
         let expose_secretspec_values_to_nix = options.expose_secretspec_values_to_nix;
+        let secret_files = crate::secret_files::SecretFiles::new(options.secretspec_file_owner);
         let devenv_dot_gc = devenv_dotfile.join("gc");
 
         // TMPDIR for build artifacts - should NOT use XDG_RUNTIME_DIR as that's
@@ -702,6 +708,7 @@ impl Devenv {
                 options
                     .redact_shell_output
                     .then_some(&mut secretspec_redactor),
+                &secret_files,
             )?;
         }
         let secretspec_provider_override = secret_settings
@@ -910,6 +917,7 @@ impl Devenv {
             eval_inputs,
             secretspec: secretspec_cell,
             secretspec_redactor,
+            secret_files,
             port_allocator,
             native_api_server: OnceCell::new(),
             shutdown,
@@ -995,6 +1003,12 @@ impl Devenv {
     /// project root was discovered in a parent directory.
     pub fn shell_cwd(&self) -> Option<&Path> {
         self.shell_cwd.as_deref()
+    }
+
+    /// Keep anonymous files alive after exporting their paths or exec'ing a
+    /// command, until the consuming process exits.
+    pub fn handoff_secret_files(&self) -> Result<()> {
+        self.secret_files.handoff()
     }
 
     /// The options this instance was built from.
@@ -3437,6 +3451,7 @@ impl Devenv {
             std::time::Duration::from_secs(120),
         )
         .await?;
+        self.secret_files.handoff_to(Some(child.id()))?;
 
         let pid = std::fs::read_to_string(&pid_file)
             .map(|s| s.trim().to_string())
@@ -3928,6 +3943,10 @@ impl Devenv {
         )
         .await?;
 
+        // Reload swaps the Devenv instance while already-running commands can
+        // still hold paths from its old environment. Successful environments
+        // retain those files until the owning process exits.
+        self.secret_files.retain_for_current_process()?;
         Ok(DevEnv {
             output: env.bash_env,
         })
@@ -4449,6 +4468,7 @@ fn resolve_secretspec_into(
     cell: &mut OnceCell<ResolvedSecrets>,
     as_paths: &mut HashSet<String>,
     redactor: Option<&mut Option<secretspec::Redactor>>,
+    secret_files: &crate::secret_files::SecretFiles,
 ) -> Result<()> {
     let secretspec_path = devenv_root.join("secretspec.toml");
     if !secretspec_path.exists() {
@@ -4495,6 +4515,7 @@ fn resolve_secretspec_into(
 
     let mut secrets = secretspec::Secrets::load_from(&secretspec_path)
         .map_err(|e| miette!("Failed to load secretspec configuration: {}", e))?;
+    secret_files.configure(&mut secrets);
 
     if let Some(ref provider_str) = provider {
         secrets.set_provider(provider_str);
@@ -4538,7 +4559,7 @@ fn resolve_secretspec_into(
         .secrets
         .iter()
         .map(|(key, value)| Ok((key.clone(), secretspec_text(key, value.expose_secret())?)))
-        .collect::<Result<_>>()?;
+        .collect::<Result<HashMap<_, _>>>()?;
     let resolved = validated_secrets.into_resolved(resolved_secrets);
 
     cell.set(resolved)
@@ -4981,8 +5002,16 @@ VALUE = {{ description = "large value", default = {value:?} }}
         };
         let mut cell = OnceCell::new();
         let mut as_paths = HashSet::new();
-        resolve_secretspec_into(root.path(), &settings, &mut cell, &mut as_paths, None)
-            .expect("ordinary resolution must not impose a redaction limit");
+        let secret_files = crate::secret_files::SecretFiles::new(Some(std::process::id()));
+        resolve_secretspec_into(
+            root.path(),
+            &settings,
+            &mut cell,
+            &mut as_paths,
+            None,
+            &secret_files,
+        )
+        .expect("ordinary resolution must not impose a redaction limit");
         assert_eq!(cell.get().unwrap().secrets["VALUE"], value);
 
         let error = resolve_secretspec_into(
@@ -4991,6 +5020,7 @@ VALUE = {{ description = "large value", default = {value:?} }}
             &mut OnceCell::new(),
             &mut as_paths,
             Some(&mut None),
+            &secret_files,
         )
         .unwrap_err();
         assert!(error.to_string().contains("64 KiB"));
@@ -5003,6 +5033,7 @@ VALUE = {{ description = "large value", default = {value:?} }}
         );
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn project_secretspec_records_and_retains_as_path_values() {
         let root = tempfile::tempdir().expect("create project root");
@@ -5037,6 +5068,7 @@ BOOTSTRAP_KEY = { description = "bootstrap key", as_path = true }
             &mut cell,
             &mut as_paths,
             Some(&mut redactor),
+            &crate::secret_files::SecretFiles::new(Some(std::process::id())),
         )
         .expect("resolve project SecretSpec");
         assert_eq!(redactor.unwrap().redact(b"secret-contents"), b"[REDACTED]");

@@ -9217,6 +9217,10 @@ rec {
             packageId = "fd-lock";
           }
           {
+            name = "file-lease";
+            packageId = "file-lease";
+          }
+          {
             name = "futures";
             packageId = "futures";
           }

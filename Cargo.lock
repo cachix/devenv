@@ -2745,6 +2745,7 @@ dependencies = [
  "dialoguer",
  "etcetera",
  "fd-lock",
+ "file-lease",
  "futures",
  "hostname",
  "include_dir",
