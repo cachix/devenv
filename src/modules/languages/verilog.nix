@@ -35,6 +35,10 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    packages = [ cfg.package ] ++ lib.optional cfg.lsp.enable cfg.lsp.package;
+    packages = [
+      cfg.package
+      pkgs.python3
+    ]
+    ++ lib.optional cfg.lsp.enable cfg.lsp.package;
   };
 }

@@ -1,12 +1,14 @@
 {
-  languages.vhdl = {
-    enable = true;
-    compiler = "nvc";
-    lsp.enable = false;
-  };
+  languages.vhdl.enable = true;
+
   enterTest = ''
     if ! command -v nvc >/dev/null; then
-      echo "nvc is not available"
+      echo "ERROR: nvc not found"
+      exit 1
+    fi
+
+    if ! command -v vhdl_ls >/dev/null; then
+      echo "ERROR: vhdl-ls not found"
       exit 1
     fi
 
