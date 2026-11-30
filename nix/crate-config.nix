@@ -170,6 +170,16 @@ let
     "link-arg=${lib.getLib libiconvReal}/lib/libiconv.a"
   ];
 
+  # The x86_64 Linux package uses glibc's loader from the same Nix closure.
+  # Store its relative relocations in the compact DT_RELR format.
+  packedRelocations = lib.optional (
+    stripReleaseBinaries
+    && stdenv.hostPlatform.isLinux
+    && stdenv.hostPlatform.isx86_64
+    && stdenv.hostPlatform.libc == "glibc"
+    && !stdenv.hostPlatform.isStatic
+  ) "-C link-arg=-Wl,-z,pack-relative-relocs";
+
   # Shared override for crates linking against nix, openssl, dbus, and bindgen.
   devenvBase =
     attrs:
@@ -194,6 +204,7 @@ let
           "tracing_unstable"
         ]
         ++ lib.optional stripReleaseBinaries "-C strip=symbols"
+        ++ packedRelocations
         ++ staticAllocLinkOpts
         ++ staticIconvLinkOpts
         ++ staticBoostLinkOpts;
