@@ -2,6 +2,7 @@
 
 let
   cfg = config.services.trafficserver;
+  usesYamlRecords = lib.versionAtLeast (lib.getVersion cfg.package) "10";
 
   getManualUrl = name:
     "https://docs.trafficserver.apache.org/en/latest/admin-guide/files/${name}.en.html";
@@ -49,6 +50,15 @@ let
   writeRecords = name: cfg:
     writeLines name (toRecords [ ] cfg);
 
+  recordsFile =
+    if usesYamlRecords then
+      writeYAML "records.yaml"
+        {
+          records = lib.recursiveUpdate (cfg.records.proxy.local or { }) (cfg.records.proxy.config or { });
+        }
+    else
+      writeRecords "records.config" cfg.records;
+
   writePluginConfig = name: cfg:
     writeLines name (map (p: "${p.path} ${p.arg}") cfg);
 
@@ -65,7 +75,7 @@ let
     (writeYAML "sni.yaml" cfg.sni)
     (writeYAML "strategies.yaml" cfg.strategies)
     (writeYAML "ip_allow.yaml" cfg.ipAllow)
-    (writeRecords "records.config" cfg.records)
+    recordsFile
     (writePluginConfig "plugin.config" cfg.plugins)
   ];
 
@@ -94,8 +104,8 @@ in
 
     package = lib.mkOption {
       type = types.package;
-      default = pkgs.trafficserver;
-      defaultText = lib.literalExpression "pkgs.trafficserver";
+      default = pkgs.trafficserver10 or pkgs.trafficserver;
+      defaultText = lib.literalExpression "pkgs.trafficserver10 or pkgs.trafficserver";
       description = "Apache Traffic Server package";
     };
 
@@ -221,17 +231,18 @@ in
       description = ''
         List of configurable variables used by Traffic Server.
 
-        Consult the [upstream documentation](${getManualUrl "records.config"})
-        for more details.
+        Consult the upstream documentation for [Traffic Server 10](https://docs.trafficserver.apache.org/en/10.2.x/admin-guide/files/records.yaml.en.html)
+        or [Traffic Server 9](https://docs.trafficserver.apache.org/en/9.2.x/admin-guide/files/records.config.en.html).
 
         When defining the values for the option `x.y`, a nested attribute should
         be used. Using a flat attribute set with the attribute name `x.y` will
         result in an error.
 
         If options for both `x.y` and `x.y.z` needs to be set, you can set
-        `x.y._` as `x.y`. This only applies to Traffic Server versions prior to
-        10. Traffic Server 10 and onwards uses YAML configuration, which doesn't
-        have this kind of problem.
+        `x.y._` as `x.y` on Traffic Server 9. On Traffic Server 10, the module
+        writes settings under `proxy.config` and `proxy.local` to `records.yaml`
+        without those prefixes. Consult the [upstream upgrade guide](https://docs.trafficserver.apache.org/en/10.2.x/release-notes/upgrading.en.html)
+        for renamed and removed settings.
       '';
     };
 
@@ -337,12 +348,26 @@ in
   config = lib.mkIf cfg.enable {
     packages = [ cfg.package ];
 
+    changelogs = [{
+      date = "2026-11-30";
+      title = "Traffic Server now prefers version 10 when available";
+      when = usesYamlRecords;
+      description = ''
+        The service uses `pkgs.trafficserver10` when provided by Nixpkgs and
+        writes `records.yaml` for version 10. Review custom records against the
+        [Traffic Server 10 upgrade guide](https://docs.trafficserver.apache.org/en/10.2.x/release-notes/upgrading.en.html).
+        To keep using Traffic Server 9 with a compatible Nixpkgs revision, set
+        `services.trafficserver.package = pkgs.trafficserver`.
+      '';
+    }];
+
     env.TS_RUNROOT = writeYAML "runroot.yaml" runroot;
 
     processes.trafficserver.exec =
       let
         q = lib.escapeShellArg;
         qs = lib.escapeShellArgs;
+        executable = if usesYamlRecords then "traffic_server" else "traffic_manager";
       in
       ''
         set -euxo pipefail
@@ -354,11 +379,14 @@ in
         rm ${q "${statedir}/config"} ||:
         ln -s ${q confdir} ${q "${statedir}/config"}
 
-        exec ${cfg.package}/bin/traffic_manager
+        exec ${cfg.package}/bin/${executable}
       '';
 
     services.trafficserver.records.proxy.config.body_factory.template_sets_dir =
-      lib.mkDefault "${cfg.package}/etc/trafficserver/body_factory";
+      let
+        configDir = if usesYamlRecords then "share/trafficserver" else "etc/trafficserver";
+      in
+      lib.mkDefault "${cfg.package}/${configDir}/body_factory";
 
     services.trafficserver.runroot = runroot;
   };

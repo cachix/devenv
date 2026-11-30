@@ -58,7 +58,7 @@ package
 *Default:*
 
 ```nix
-pkgs.trafficserver
+pkgs.trafficserver10 or pkgs.trafficserver
 ```
 
 *Declared by:*
@@ -335,17 +335,18 @@ string
 
 List of configurable variables used by Traffic Server.
 
-Consult the [upstream documentation](https://docs.trafficserver.apache.org/en/latest/admin-guide/files/records.config.en.html)
-for more details.
+Consult the upstream documentation for [Traffic Server 10](https://docs.trafficserver.apache.org/en/10.2.x/admin-guide/files/records.yaml.en.html)
+or [Traffic Server 9](https://docs.trafficserver.apache.org/en/9.2.x/admin-guide/files/records.config.en.html).
 
 When defining the values for the option ` x.y `, a nested attribute should
 be used. Using a flat attribute set with the attribute name ` x.y ` will
 result in an error.
 
 If options for both ` x.y ` and ` x.y.z ` needs to be set, you can set
-` x.y._ ` as ` x.y `. This only applies to Traffic Server versions prior to
-10. Traffic Server 10 and onwards uses YAML configuration, which doesn’t
-have this kind of problem.
+` x.y._ ` as ` x.y ` on Traffic Server 9. On Traffic Server 10, the module
+writes settings under ` proxy.config ` and ` proxy.local ` to ` records.yaml `
+without those prefixes. Consult the [upstream upgrade guide](https://docs.trafficserver.apache.org/en/10.2.x/release-notes/upgrading.en.html)
+for renamed and removed settings.
 
 
 
