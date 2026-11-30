@@ -3,14 +3,21 @@ set -euxo pipefail
 
 # This might help if Traffic Server crashes early
 onExit() {
-  local logdir f
-  logdir="$(traffic_layout info --json | jq -r .LOGDIR)"
+  local status=$? logdir f
+  if (( status == 0 )); then
+    return
+  fi
+
+  logdir="$(traffic_layout info --json | jq -r .LOGDIR)" || return "$status"
   for f in "$logdir"/*; do
-    cat "$f"
+    if [[ -f "$f" ]]; then
+      cat "$f" || true
+    fi
   done
+  return "$status"
 }
 
 trap onExit EXIT
 
-wait_for_port 8080
-curl -vf --max-time 60 http://localhost:8080/nocache/32
+wait_for_port "$TRAFFICSERVER_PORT"
+curl -vf --max-time 60 "http://127.0.0.1:$TRAFFICSERVER_PORT/nocache/32"
