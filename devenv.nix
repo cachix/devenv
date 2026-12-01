@@ -35,15 +35,19 @@ in
       release = ''
         Release devenv version $ARGUMENTS
 
+        Follow RELEASE.md. Before making changes, check that $ARGUMENTS has the
+        MAJOR.MINOR.PATCH form with three non-negative integers and no leading
+        zeroes. If it does not, ask for a valid version and stop.
+
         1. Update version in Cargo.toml to $ARGUMENTS using `cargo set-version`
         2. Bump secretspec to the latest release:
            - Find the latest tag with `gh release view --repo cachix/secretspec --json tagName -q .tagName`
            - Update the `tag = "vX.Y.Z"` in the `secretspec` dependency in Cargo.toml to that tag
         3. Run `cargo check` to update Cargo.lock
         4. Run `devenv tasks run devenv:crate2nix` to regenerate Cargo.nix
-        5. Put today's date in CHANGELOG.md replacing "(unreleased)"
-        6. Create a new "## X.Y.Z (unreleased)" section above the released version in CHANGELOG.md
-        7. If this is a major version bump (X.Y.0, not X.Y.Z patch):
+        5. Replace the unreleased heading in CHANGELOG.md with "## $ARGUMENTS (YYYY-MM-DD)" using today's date
+        6. Add a "## X.Y.Z (unreleased)" heading for the next patch above the release heading
+        7. For a major or minor release (MAJOR.MINOR.0):
            - Generate a blog post in docs/src/content/docs/blog/YYYY/MM/DD/
            - Preserve the dated URL convention used by the existing posts
            - Use existing blog posts as reference for frontmatter, format, and style
