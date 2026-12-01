@@ -22,64 +22,6 @@ in
     RUST_LOG_SPAN_EVENTS = "full";
   };
 
-  # Configure Claude Code
-  claude.code = {
-    enable = true;
-    commands = {
-      bump-nix = ''
-        Bump the nix input in both devenv.lock and flake.lock
-
-        1. Run `devenv update nix` and `nix flake update nix` in parallel
-        2. Commit the changes
-      '';
-      release = ''
-        Release devenv version $ARGUMENTS
-
-        1. Update version in Cargo.toml to $ARGUMENTS using `cargo set-version`
-        2. Bump secretspec to the latest release:
-           - Find the latest tag with `gh release view --repo cachix/secretspec --json tagName -q .tagName`
-           - Update the `tag = "vX.Y.Z"` in the `secretspec` dependency in Cargo.toml to that tag
-        3. Run `cargo check` to update Cargo.lock
-        4. Run `devenv tasks run devenv:crate2nix` to regenerate Cargo.nix
-        5. Put today's date in CHANGELOG.md replacing "(unreleased)"
-        6. Create a new "## X.Y.Z (unreleased)" section above the released version in CHANGELOG.md
-        7. If this is a major version bump (X.Y.0, not X.Y.Z patch):
-           - Generate a blog post in docs/src/content/docs/blog/YYYY/MM/DD/
-           - Preserve the dated URL convention used by the existing posts
-           - Use existing blog posts as reference for frontmatter, format, and style
-        8. Commit the changes
-        9. Capture the release commit SHA with `git rev-parse HEAD`
-        10. Push the commit(s) to GitHub
-        11. Create a GitHub release with `gh release create v$ARGUMENTS --target <release-commit-sha> --title "v$ARGUMENTS" --latest --notes  "<changelog for this release>"`
-        12. Bump version to next patch with `cargo set-version --bump patch`
-        13. Run `cargo check` to update Cargo.lock
-        14. Run `devenv tasks run devenv:crate2nix` to regenerate Cargo.nix
-        15. Commit with message "Next release is <new version>"
-        16. Push to GitHub
-        17. At the end, tell the user that the package still needs to be bumped in nixpkgs:
-            - The package is at pkgs/by-name/de/devenv/package.nix
-      '';
-    };
-    permissions = {
-      WebFetch = {
-        allow = [
-          "domain:github.com"
-          "domain:docs.rs"
-          "domain:docs.anthropic.com"
-        ];
-      };
-      Bash = {
-        allow = [
-          "rg:*"
-          "cargo test:*"
-          "nix search:*"
-          "devenv-run-tests:*"
-          "nix-instantiate:*"
-        ];
-      };
-    };
-  };
-
   # Project dependencies
   packages = [
     inputs.nix.packages.${system}.nix.dev # Required for integration tests
