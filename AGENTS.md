@@ -1,8 +1,7 @@
-# CLAUDE.md
+# AGENTS.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
-
-When creating git commits, add entry to CHANGELOG.md (skip for src/modules/* and docs/* and refactorings not affecting behavior):
+When creating git commits, add a `CHANGELOG.md` entry. Skip entries for changes
+under `src/modules/` and `docs/`, and for refactorings that preserve behavior.
 
 ## Build & Development Commands
 
@@ -19,6 +18,13 @@ Prefix commands with `devenv shell --` to run them directly.
 - **Run unit tests**: `cargo nextest run`
 - **Run unit tests (single crate)**: `cargo nextest run -p <crate_name>`
 - **Run all unit tests (including feature-gated)**: `cargo nextest run --features devenv/test-all`
+
+## Maintainer workflows
+
+Run `devenv update nix` and `nix flake update nix` to update the Nix input in
+`devenv.lock` and `flake.lock`. Commit both lockfile changes together.
+
+Follow the [release guide](RELEASE.md) when preparing a release.
 
 ## Architecture Overview
 
@@ -72,6 +78,7 @@ devenv is a Rust CLI tool that creates fast, declarative, reproducible developer
 ## Testing
 
 Integration tests live in `tests/` and `examples/` directories. Each test is a directory containing:
+
 - `devenv.nix` - The configuration to test
 - `.test.sh` - Test script (runs inside devenv shell by default)
 - `.test-config.yml` (optional) - Test configuration:
@@ -82,13 +89,12 @@ Integration tests live in `tests/` and `examples/` directories. Each test is a d
 
 ### Cargo Feature Flags
 
-- **`devenv/test-all`** — Enables all feature-gated unit tests across the workspace.
-- **`devenv/test-mcp`** — Enables MCP-related tests.
-- **`devenv-shell/test-pty`** — Enables PTY-based session tests (requires a real terminal).
-- **`deterministic-tui`** — Available on both `devenv-shell` and `devenv-tui`.
+- **`devenv/test-all`** enables all feature-gated unit tests across the workspace.
+- **`devenv/test-mcp`** enables MCP-related tests.
+- **`devenv-shell/test-pty`** enables PTY-based session tests (requires a real terminal).
+- **`deterministic-tui`** is available in both `devenv-shell` and `devenv-tui`.
   Replaces spinner animation and elapsed time formatting with static placeholders (`[TIME]`, fixed spinner frame) so that TUI snapshot tests produce deterministic output.
   Enabled automatically by `test-all` on both crates.
-
 
 ## Tracing / Debugging
 
@@ -110,17 +116,18 @@ Environment variable `DEVENV_TRACE_TO` accepts comma-separated specs (e.g. `DEVE
 
 ### Authoring trace events
 
-`tracing` (`trace!`, `debug!`, `info!`, `warn!`, `error!`) is for **developers** debugging devenv itself — visible via `--trace-to` or `RUST_LOG`.
-**User-facing output is the activity system**, not `tracing`.
-Use `activity!(...)`, `instrument_activity`, or `message(level, "...")` to surface anything the user should see in the TUI or non-TUI console.
+Use `tracing` (`trace!`, `debug!`, `info!`, `warn!`, `error!`) for developer diagnostics via `--trace-to` or `RUST_LOG`.
+Use `activity!(...)`, `instrument_activity`, or `message(level, "...")` for user-facing output in the TUI or console.
 
 Level choice:
 
-- `error!` — operation failed, user needs to know.
-- `warn!` — degraded path that succeeded (fallback used, retry happened).
-- `info!` — major lifecycle events worth noting in a normal run.
-- `debug!` — diagnostics useful when something goes wrong (cache hits/misses, decision points, request boundaries). Enabled by `--verbose`. Cost: small.
-- `trace!` — fine-grained internal flow (per-iteration, per-byte, per-state-transition). Enabled only by explicit `RUST_LOG=trace`. Cost: can be hot.
+- Use `error!` when an operation failed and the user needs to know.
+- Use `warn!` when an operation succeeded through a fallback or retry.
+- Use `info!` for major lifecycle events worth noting in a normal run.
+- Use `debug!` for inexpensive diagnostics such as cache hits and misses, decision points, and request boundaries.
+  Enable it with `--verbose`.
+- Use `trace!` for detailed diagnostics such as loop iterations, individual bytes, and state transitions.
+  These events can be frequent. Enable them explicitly with `RUST_LOG=trace`.
 
 Rule of thumb: if an operator debugging a production issue would want it → `debug!`. If only the library author tracing internal flow would want it → `trace!`.
 
@@ -154,7 +161,6 @@ For changes to existing behavior, use `kind="changed"` with explanatory body con
 
 ## Changelog
 
-
 `CHANGELOG.md` follows this structure:
 
 ```
@@ -174,6 +180,7 @@ For changes to existing behavior, use `kind="changed"` with explanatory body con
 ```
 
 When updating the changelog:
+
 1. Use `git log <last-release-commit>..HEAD` to find commits since the last release.
 2. Skip automated commits (e.g. `Auto generate ...`) and test-only commits.
 3. Group entries under **Bug Fixes**, **Improvements**, or **Breaking Changes**.
