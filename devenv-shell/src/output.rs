@@ -1,7 +1,12 @@
 //! Redact PTY text using the same Ghostty stream that renders the session.
 
 use crate::escape::{MAX_STRING_PAYLOAD, SequenceEvent, route_complete_control};
+use base64::{
+    Engine as _, alphabet,
+    engine::{DecodePaddingMode, general_purpose},
+};
 use devenv_mailbox::ShellOutputFilter;
+use libghostty_vt::color::Rgb;
 use libghostty_vt::terminal::{Boundary, StringEnd, StringIntroducer, Terminal};
 use std::io;
 
@@ -13,6 +18,18 @@ const STRING_BOUNDARIES: Boundary = STRING_END
     .union(Boundary::DCS_START)
     .union(Boundary::APC_START);
 
+const CLIPBOARD_BASE64: general_purpose::GeneralPurpose = general_purpose::GeneralPurpose::new(
+    &alphabet::STANDARD,
+    general_purpose::PAD.with_decode_padding_mode(DecodePaddingMode::Indifferent),
+);
+
+#[derive(Clone, Copy)]
+enum BufferedPayload {
+    Colors(u16),
+    Clipboard,
+    Termcap,
+}
+
 /// Payload policy for a string Ghostty has entered. Ghostty owns the
 /// transitions into and out of these strings, including aborts.
 #[derive(Clone, Copy)]
@@ -21,6 +38,7 @@ enum Payload {
     HyperlinkParams,
     DcsHeader { first_dollar: Option<bool> },
     Apc,
+    Buffered { kind: BufferedPayload, start: usize },
     Text,
     Syntax,
 }
@@ -74,6 +92,7 @@ impl TerminalOutputFilter {
 
             let (count, control_complete) = if byte == 0x1b {
                 self.end_region(terminal);
+                self.finish_buffered_payload(terminal);
                 if self.screen_title {
                     self.screen_title = false;
                     self.awaiting_st = true;
@@ -144,6 +163,69 @@ impl TerminalOutputFilter {
         }
         self.text.copy_within(emitted.., 0);
         self.text.truncate(keep);
+    }
+
+    /// Ghostty has consumed the string header. Supply the validated payload
+    /// before the terminator, or cancel the string so an invalid field never
+    /// reaches either terminal.
+    fn finish_buffered_payload(&mut self, terminal: &mut Terminal<'_, '_>) -> bool {
+        let Some(Payload::Buffered { kind, start }) = self.payload else {
+            return true;
+        };
+
+        if self.prepare_payload(kind, start).is_some() {
+            terminal.vt_write(&self.control[start..]);
+            return true;
+        }
+
+        terminal.vt_write(b"\x18");
+        self.payload = None;
+        self.control.clear();
+        false
+    }
+
+    fn prepare_payload(&mut self, kind: BufferedPayload, start: usize) -> Option<()> {
+        let data = self.control.get(start..)?;
+        if data.iter().any(|&b| b < 0x20 || b == 0x7f) {
+            return None;
+        }
+
+        match kind {
+            BufferedPayload::Colors(command) => valid_colors(command, data).then_some(()),
+            BufferedPayload::Clipboard => {
+                let separator = data.iter().position(|&b| b == b';')?;
+                let (selection, encoded) = (&data[..separator], &data[separator + 1..]);
+                if !selection
+                    .iter()
+                    .all(|b| matches!(b, b'c' | b'p' | b'q' | b's' | b'0'..=b'7'))
+                {
+                    return None;
+                }
+                if encoded == b"?" {
+                    return Some(());
+                }
+                let mut decoded = CLIPBOARD_BASE64.decode(encoded).ok()?;
+                self.filter.push(&decoded, &mut self.text);
+                self.filter.end_region(&mut self.text);
+                if self.text != decoded {
+                    self.control.truncate(start + separator + 1);
+                    self.control
+                        .extend_from_slice(CLIPBOARD_BASE64.encode(&self.text).as_bytes());
+                }
+                decoded.fill(0);
+                self.text.fill(0);
+                self.text.clear();
+                Some(())
+            }
+            BufferedPayload::Termcap => data
+                .split(|&b| b == b';')
+                .all(|name| {
+                    !name.is_empty()
+                        && name.len().is_multiple_of(2)
+                        && name.iter().all(u8::is_ascii_hexdigit)
+                })
+                .then_some(()),
+        }
     }
 
     fn start_control(&mut self) {
@@ -220,6 +302,18 @@ impl TerminalOutputFilter {
         };
         if control(byte) {
             self.end_region(terminal);
+            if byte == 0x07
+                && matches!(
+                    payload,
+                    Payload::Buffered {
+                        kind: BufferedPayload::Colors(_) | BufferedPayload::Clipboard,
+                        ..
+                    }
+                )
+                && !self.finish_buffered_payload(terminal)
+            {
+                return Ok((1, true));
+            }
             return self.write_control(terminal, &input[..1], false);
         }
 
@@ -235,7 +329,14 @@ impl TerminalOutputFilter {
                 b';' => {
                     self.payload = Some(match command {
                         8 => Payload::HyperlinkParams,
-                        4..=6 | 10..=19 | 104..=106 | 110..=119 => Payload::Syntax,
+                        4..=6 | 10..=19 | 104..=106 | 110..=119 => Payload::Buffered {
+                            kind: BufferedPayload::Colors(command),
+                            start: self.control.len() + 1,
+                        },
+                        52 => Payload::Buffered {
+                            kind: BufferedPayload::Clipboard,
+                            start: self.control.len() + 1,
+                        },
                         _ => Payload::Text,
                     });
                 }
@@ -246,7 +347,11 @@ impl TerminalOutputFilter {
             },
             Payload::DcsHeader { first_dollar } => {
                 self.payload = Some(match byte {
-                    0x40..=0x7e if first_dollar == Some(true) && byte == b'q' => Payload::Syntax,
+                    b'q' if self.control == b"\x1bP+" => Payload::Buffered {
+                        kind: BufferedPayload::Termcap,
+                        start: self.control.len() + 1,
+                    },
+                    b'q' if first_dollar == Some(true) => Payload::Syntax,
                     0x40..=0x7e => Payload::Text,
                     0x90 => Payload::DcsHeader { first_dollar: None },
                     0x20..=0x3f => Payload::DcsHeader {
@@ -258,6 +363,11 @@ impl TerminalOutputFilter {
             Payload::HyperlinkParams if byte == b';' => {
                 self.end_region(terminal);
                 self.payload = Some(Payload::Text);
+            }
+            Payload::Buffered { .. } => {
+                let count = prefix_len(input, control);
+                append_control(&mut self.control, &input[..count]);
+                return Ok((count, false));
             }
             Payload::Syntax => {
                 let count = prefix_len(input, control);
@@ -273,6 +383,40 @@ impl TerminalOutputFilter {
         }
 
         self.write_control(terminal, &input[..1], false)
+    }
+}
+
+fn valid_colors(command: u16, data: &[u8]) -> bool {
+    let mut fields = data.split(|&b| b == b';').filter(|field| !field.is_empty());
+    let color = |field: &[u8]| field == b"?" || Rgb::parse(field).is_ok();
+    let number = |field: &[u8]| {
+        if !field.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        std::str::from_utf8(field).ok()?.parse::<u16>().ok()
+    };
+    let valid_index = |field: &[u8]| {
+        let max = if matches!(command, 4 | 104) { 260 } else { 4 };
+        number(field).is_some_and(|index| index <= max)
+    };
+
+    match command {
+        4 | 5 => {
+            while let Some(index) = fields.next() {
+                if !valid_index(index) || !fields.next().is_some_and(color) {
+                    return false;
+                }
+            }
+            true
+        }
+        6 | 106 => {
+            data.is_empty()
+                || matches!((fields.next(), fields.next(), fields.next()), (Some(index), Some(mode), None) if valid_index(index) && number(mode).is_some())
+        }
+        10..=19 => fields.all(color),
+        104 | 105 => fields.all(valid_index),
+        110..=119 => fields.next().is_none(),
+        _ => false,
     }
 }
 
@@ -394,6 +538,70 @@ mod tests {
             filter.end_region(&mut vt);
             assert_eq!(events, expected, "split at {split}");
             assert_eq!(vt.title().unwrap(), b"[MASKED]");
+        }
+    }
+
+    #[test]
+    fn buffered_payloads_preserve_controls_and_filter_decoded_clipboard_text() {
+        let input = concat!(
+            "\x1b]4;1;red;2;?\x07",
+            "\x1b]10;rgb:12/34/56\x1b\\",
+            "\x1b]52;c;dG9rZW4=\x1b\\",
+            "\x1b]52;c;?\x07",
+            "\x1bP+q544e;436f\x1b\\",
+        )
+        .as_bytes();
+        let expected = crate::escape::EscapeScanner::new().scan(
+            concat!(
+                "\x1b]4;1;red;2;?\x07",
+                "\x1b]10;rgb:12/34/56\x1b\\",
+                "\x1b]52;c;W01BU0tFRF0=\x1b\\",
+                "\x1b]52;c;?\x07",
+                "\x1bP+q544e;436f\x1b\\",
+            )
+            .as_bytes(),
+        );
+
+        for split in 0..=input.len() {
+            let mut vt = Terminal::new(80, 24).unwrap();
+            let mut filter = TerminalOutputFilter::new(Box::<RedactToken>::default());
+            let mut events = Vec::new();
+            collect(&mut filter, &mut vt, &input[..split], &mut events);
+            collect(&mut filter, &mut vt, &input[split..], &mut events);
+            assert_eq!(events, expected, "split at {split}");
+            assert_eq!(
+                vt.fg_color().unwrap(),
+                Some(Rgb {
+                    r: 0x12,
+                    g: 0x34,
+                    b: 0x56
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_buffered_payloads_are_cancelled_before_applying() {
+        for input in [
+            b"\x1b]10;#123456;token\x07token".as_slice(),
+            b"\x1b]4;1;token\x1b\\token",
+            b"\x1b]4;1;red\x00\x07token",
+            b"\x1b]52;c;!token\x07token",
+            b"\x1bP+q544e;token\x1b\\token",
+            b"\x1b]10;#123456\x18token",
+        ] {
+            for split in 0..=input.len() {
+                let mut vt = Terminal::new(80, 24).unwrap();
+                let color = vt.fg_color().unwrap();
+                let mut filter = TerminalOutputFilter::new(Box::<RedactToken>::default());
+                let mut events = Vec::new();
+                collect(&mut filter, &mut vt, &input[..split], &mut events);
+                collect(&mut filter, &mut vt, &input[split..], &mut events);
+                filter.end_region(&mut vt);
+                assert!(events.is_empty(), "input {input:?}, split at {split}");
+                assert_eq!(vt.fg_color().unwrap(), color);
+                assert_eq!(row_plain_text(&vt, active_point(0)).trim(), "[MASKED]");
+            }
         }
     }
 

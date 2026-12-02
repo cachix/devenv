@@ -21,4 +21,11 @@ printf '\033P$qm\033[0mDCS=%s\n' "$TEST_TOKEN"
 printf '\033P$qm\033\\'
 printf '\033P$q%s\033\\' "$TEST_TOKEN"
 printf '\033P$qm\030DCS-CANCELLED=%s\033\\\n' "$TEST_TOKEN"
+# Preserve valid capability and color parameters and match clipboard text
+# before encoding. The clipboard word "test" has a matching wire encoding.
+printf '\033P+q544e\033\\'
+printf '\033]10;rgb:12/34/56\007'
+printf '\033]10;%s\007' "$TEST_TOKEN"
+printf '\033]52;c;dGVzdA==\007'
+printf '\033]52;c;%s\007' "$(printf '%s' "$TEST_TOKEN" | base64 | tr -d '\n')"
 printf 'REDACTION_DONE\n'

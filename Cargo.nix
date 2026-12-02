@@ -10414,6 +10414,10 @@ rec {
         libName = "devenv_shell";
         dependencies = [
           {
+            name = "base64";
+            packageId = "base64 0.22.1";
+          }
+          {
             name = "crossterm";
             packageId = "crossterm";
           }

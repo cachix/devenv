@@ -4517,7 +4517,12 @@ fn resolve_secretspec_into(
     };
 
     if let Some(redactor) = redactor {
-        *redactor = Some(validated_secrets.redactor().into_diagnostic()?);
+        *redactor = Some(validated_secrets.redactor().map_err(|error| {
+            miette!(
+                help = "Reduce the total size of the resolved secret values, or run `devenv shell --no-reload` to open a shell without PTY redaction.",
+                "Cannot configure SecretSpec shell output redaction ({error})"
+            )
+        })?);
     }
 
     as_paths.extend(
@@ -4989,6 +4994,13 @@ VALUE = {{ description = "large value", default = {value:?} }}
         )
         .unwrap_err();
         assert!(error.to_string().contains("64 KiB"));
+        assert!(
+            error
+                .help()
+                .unwrap()
+                .to_string()
+                .contains("devenv shell --no-reload")
+        );
     }
 
     #[test]

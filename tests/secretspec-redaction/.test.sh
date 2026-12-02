@@ -39,3 +39,16 @@ if grep -aFq $'\033P$qm\030' redaction.typescript; then
   echo "A cancelled terminal status query was forwarded to the host" >&2
   exit 1
 fi
+
+for control in $'\033P+q544e\033\\' $'\033]10;rgb:12/34/56\007' $'\033]52;c;dGVzdA==\007'; do
+  if ! grep -aFq "$control" redaction.typescript; then
+    echo "SecretSpec redaction changed a valid terminal payload" >&2
+    exit 1
+  fi
+done
+
+encoded_marker=$(printf '[REDACTED]' | base64 | tr -d '\n')
+if ! grep -aFq "$(printf '\033]52;c;%s\007' "$encoded_marker")" redaction.typescript; then
+  echo "SecretSpec did not redact the decoded clipboard contents" >&2
+  exit 1
+fi
