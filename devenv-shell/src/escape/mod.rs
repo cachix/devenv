@@ -257,7 +257,7 @@ const MAX_CSI_PARAMS: usize = 16;
 /// Maximum number of CSI intermediate bytes.
 const MAX_CSI_INTERMEDIATES: usize = 2;
 /// Maximum string control payload size before giving up.
-const MAX_STRING_PAYLOAD: usize = 4096;
+pub(crate) const MAX_STRING_PAYLOAD: usize = 4096;
 
 /// Classification result for a complete CSI sequence.
 enum CsiClass {
@@ -375,6 +375,7 @@ enum RouterState {
 }
 
 /// Full CSI parameter accumulator.
+#[derive(Default)]
 struct CsiParamState {
     intermediates: [u8; MAX_CSI_INTERMEDIATES],
     intermediate_count: usize,
@@ -460,6 +461,137 @@ impl CsiParamState {
     fn intermediates(&self) -> &[u8] {
         &self.intermediates[..self.intermediate_count]
     }
+
+    fn event(&self, final_byte: u8, raw: &mut Vec<u8>) -> Option<SequenceEvent> {
+        let class = classify_csi(
+            self.intermediates(),
+            &self.params,
+            self.param_count,
+            final_byte,
+        );
+        let mut take = || std::mem::take(raw);
+        Some(match class {
+            CsiClass::Forward => SequenceEvent::ForwardCsi { raw_bytes: take() },
+            CsiClass::EraseDisplay => SequenceEvent::EraseDisplay { raw_bytes: take() },
+            CsiClass::ClearScrollback => SequenceEvent::ClearScrollback { raw_bytes: take() },
+            CsiClass::KittyKeyboard { stack_delta } => SequenceEvent::KittyKeyboard {
+                raw_bytes: take(),
+                stack_delta,
+            },
+            CsiClass::ModifyOtherKeys { enabled } => SequenceEvent::ModifyOtherKeys {
+                raw_bytes: take(),
+                enabled,
+            },
+            CsiClass::TextAreaSizeQuery => SequenceEvent::TextAreaSizeQuery,
+            CsiClass::VirtualTerminalQuery(query) => SequenceEvent::VirtualTerminalQuery(query),
+            CsiClass::Ignore => return None,
+        })
+    }
+}
+
+/// Decode routing parameters from a single control already framed by Ghostty.
+pub(crate) fn route_complete_control(raw: &mut Vec<u8>) -> Option<SequenceEvent> {
+    match raw.as_slice() {
+        [0x1b, mode @ (b'=' | b'>')] => Some(SequenceEvent::KeypadMode {
+            application: *mode == b'=',
+        }),
+        [0x1b, b'[', body @ .., final_byte @ 0x40..=0x7e] => {
+            let final_byte = *final_byte;
+            if body.first() == Some(&b'?') && matches!(final_byte, b'h' | b'l') {
+                let mut parser = DecModeParser::new();
+                for &byte in body {
+                    if !matches!(parser.feed(byte), DecModeResult::Pending) {
+                        return None;
+                    }
+                }
+                let DecModeResult::Complete(action) = parser.feed(final_byte) else {
+                    return None;
+                };
+                return Some(dec_mode_event(action, std::mem::take(raw)));
+            }
+
+            let mut params = CsiParamState::default();
+            let body = if let [marker @ (b'<' | b'=' | b'>' | b'?'), rest @ ..] = body {
+                params.feed(*marker);
+                rest
+            } else {
+                body
+            };
+            let intermediate_start = body
+                .iter()
+                .position(|b| !matches!(b, b'0'..=b'9' | b';'))
+                .unwrap_or(body.len());
+            if body[intermediate_start..].len() + params.intermediate_count > MAX_CSI_INTERMEDIATES
+                || !body[intermediate_start..]
+                    .iter()
+                    .all(|byte| (0x20..=0x2f).contains(byte))
+            {
+                return None;
+            }
+            for &byte in body {
+                params.feed(byte);
+            }
+            params.feed(final_byte);
+            params.event(final_byte, raw)
+        }
+        [0x1b, b']', body @ .., 0x07] | [0x1b, b']', body @ .., 0x1b, b'\\']
+            if body.iter().all(|&b| b >= 0x20 && b != 0x7f) =>
+        {
+            Some(SequenceEvent::Osc(OscEvent {
+                raw_bytes: std::mem::take(raw),
+            }))
+        }
+        [0x1b, b'P', body @ .., 0x1b, b'\\'] if valid_dcs(body) => {
+            Some(SequenceEvent::ForwardDcs {
+                raw_bytes: std::mem::take(raw),
+            })
+        }
+        [0x1b, b'k', .., 0x1b, b'\\'] => Some(SequenceEvent::ForwardScreenTitle {
+            raw_bytes: std::mem::take(raw),
+        }),
+        _ => None,
+    }
+}
+
+fn valid_dcs(body: &[u8]) -> bool {
+    // A canonical header keeps ignored bytes from hiding a DECRQSS.
+    let Some(final_byte) = body.iter().position(|b| (0x40..=0x7e).contains(b)) else {
+        return false;
+    };
+    if !body[..final_byte].iter().all(|b| (0x20..=0x3f).contains(b)) {
+        return false;
+    }
+    let Some(selector) = body.strip_prefix(b"$q") else {
+        return true;
+    };
+
+    // DECRQSS payloads are syntax. Only pass the defined selectors, since
+    // the matcher did not see these bytes.
+    matches!(
+        selector,
+        b"m" | b"\"p"
+            | b" q"
+            | b"\"q"
+            | b"r"
+            | b"s"
+            | b"t"
+            | b"$|"
+            | b"$}"
+            | b"$~"
+            | b"){"
+            | b"*x"
+            | b"*|"
+            | b",|"
+            | b",}"
+    ) || matches!(selector, [b'>', params @ .., b'f' | b'm' | b't']
+        if params.iter().all(|&byte| byte.is_ascii_digit() || byte == b';'))
+}
+
+fn dec_mode_event(action: DecModeAction, raw_bytes: Vec<u8>) -> SequenceEvent {
+    SequenceEvent::DecMode(match action {
+        DecModeAction::Set { modes } => DecModeEvent::Set { modes, raw_bytes },
+        DecModeAction::Reset { modes } => DecModeEvent::Reset { modes, raw_bytes },
+    })
 }
 
 /// Byte-level scanner that detects escape sequences in raw PTY output.
@@ -489,15 +621,7 @@ impl EscapeScanner {
             seq_bytes: Vec::new(),
             dec_parser: DecModeParser::new(),
             osc_parser: OscParser::new(),
-            csi_params: CsiParamState {
-                intermediates: [0; MAX_CSI_INTERMEDIATES],
-                intermediate_count: 0,
-                params: [0; MAX_CSI_PARAMS],
-                param_count: 0,
-                current_param: None,
-                has_question: false,
-                dec_rejected: false,
-            },
+            csi_params: CsiParamState::default(),
         }
     }
 
@@ -620,15 +744,7 @@ impl EscapeScanner {
                                 DecModeResult::Pending => {}
                                 DecModeResult::Complete(action) => {
                                     let raw_bytes = std::mem::take(&mut self.seq_bytes);
-                                    let event = match action {
-                                        DecModeAction::Set { modes } => {
-                                            DecModeEvent::Set { modes, raw_bytes }
-                                        }
-                                        DecModeAction::Reset { modes } => {
-                                            DecModeEvent::Reset { modes, raw_bytes }
-                                        }
-                                    };
-                                    emit(SequenceEvent::DecMode(event));
+                                    emit(dec_mode_event(action, raw_bytes));
                                     self.state = RouterState::Ground;
                                     continue;
                                 }
@@ -814,44 +930,8 @@ impl EscapeScanner {
 
     /// Handle a complete CSI sequence (final byte received).
     fn handle_csi_final(&mut self, final_byte: u8, emit: impl FnOnce(SequenceEvent)) {
-        let class = classify_csi(
-            self.csi_params.intermediates(),
-            &self.csi_params.params,
-            self.csi_params.param_count,
-            final_byte,
-        );
-
-        match class {
-            CsiClass::Forward => {
-                let raw_bytes = std::mem::take(&mut self.seq_bytes);
-                emit(SequenceEvent::ForwardCsi { raw_bytes });
-            }
-            CsiClass::EraseDisplay => {
-                let raw_bytes = std::mem::take(&mut self.seq_bytes);
-                emit(SequenceEvent::EraseDisplay { raw_bytes });
-            }
-            CsiClass::ClearScrollback => {
-                let raw_bytes = std::mem::take(&mut self.seq_bytes);
-                emit(SequenceEvent::ClearScrollback { raw_bytes });
-            }
-            CsiClass::KittyKeyboard { stack_delta } => {
-                let raw_bytes = std::mem::take(&mut self.seq_bytes);
-                emit(SequenceEvent::KittyKeyboard {
-                    raw_bytes,
-                    stack_delta,
-                });
-            }
-            CsiClass::ModifyOtherKeys { enabled } => {
-                let raw_bytes = std::mem::take(&mut self.seq_bytes);
-                emit(SequenceEvent::ModifyOtherKeys { raw_bytes, enabled });
-            }
-            CsiClass::TextAreaSizeQuery => {
-                emit(SequenceEvent::TextAreaSizeQuery);
-            }
-            CsiClass::VirtualTerminalQuery(query) => {
-                emit(SequenceEvent::VirtualTerminalQuery(query));
-            }
-            CsiClass::Ignore => {}
+        if let Some(event) = self.csi_params.event(final_byte, &mut self.seq_bytes) {
+            emit(event);
         }
         self.state = RouterState::Ground;
     }

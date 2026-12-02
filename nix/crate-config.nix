@@ -170,6 +170,16 @@ let
     "link-arg=${lib.getLib libiconvReal}/lib/libiconv.a"
   ];
 
+  # The x86_64 Linux package uses glibc's loader from the same Nix closure.
+  # Store its relative relocations in the compact DT_RELR format.
+  packedRelocations = lib.optional (
+    stripReleaseBinaries
+    && stdenv.hostPlatform.isLinux
+    && stdenv.hostPlatform.isx86_64
+    && stdenv.hostPlatform.libc == "glibc"
+    && !stdenv.hostPlatform.isStatic
+  ) "-C link-arg=-Wl,-z,pack-relative-relocs";
+
   # Shared override for crates linking against nix, openssl, dbus, and bindgen.
   devenvBase =
     attrs:
@@ -194,6 +204,7 @@ let
           "tracing_unstable"
         ]
         ++ lib.optional stripReleaseBinaries "-C strip=symbols"
+        ++ packedRelocations
         ++ staticAllocLinkOpts
         ++ staticIconvLinkOpts
         ++ staticBoostLinkOpts;
@@ -309,21 +320,11 @@ in
 
   # libghostty-vt-sys has a pkg-config feature that finds the pre-built
   # library from the ghostty flake, so just provide pkg-config + the library.
-  #
-  # [tier2] For the static build, also enable the crate's `link-static`
-  # feature. Its build script otherwise defaults to dynamic linking and emits
-  # `-lghostty-vt` (the .so, which our static `.dev` output doesn't ship) →
-  # "cannot find -lghostty-vt". With `link-static` it probes the
-  # `libghostty-vt-static` pkg-config module and links `libghostty-vt.a`.
-  libghostty-vt-sys =
-    attrs:
-    {
-      nativeBuildInputs = (attrs.nativeBuildInputs or [ ]) ++ [ pkg-config ];
-      buildInputs = (attrs.buildInputs or [ ]) ++ [ libghostty-vt.dev ];
-    }
-    // lib.optionalAttrs stdenv.hostPlatform.isStatic {
-      features = (attrs.features or [ ]) ++ [ "link-static" ];
-    };
+  # The bindings default to the static archive on all platforms.
+  libghostty-vt-sys = attrs: {
+    nativeBuildInputs = (attrs.nativeBuildInputs or [ ]) ++ [ pkg-config ];
+    buildInputs = (attrs.buildInputs or [ ]) ++ [ libghostty-vt.dev ];
+  };
 
   nix-bindings-util = nixLibsOverride;
   nix-bindings-store = nixLibsOverride;
