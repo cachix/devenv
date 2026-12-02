@@ -56,6 +56,7 @@
 - `devenv up` and `devenv test` no longer run the prerequisites of a process with `start.enable = false`. They now run when that process is started, or when an enabled process depends on it ([#3272](https://github.com/cachix/devenv/issues/3272)).
 - Fixed `languages.javascript.npm.install.enable` corrupting `node_modules` when several shells start at once. Concurrent shells now wait for one npm install to finish instead of running their own.
 - Project SecretSpec `as_path` values now use SecretSpec-owned memory-backed files on Linux and macOS, released when the consumer exits, including after `SIGKILL`. Shells, commands, direnv and `print-dev-env` manage their leases automatically without additional configuration. macOS also cleans up after a keeper crash through an independent guardian, with next-lease recovery if both helpers are killed; unsupported platforms fail explicitly instead of writing secret files to disk.
+- Fixed the process proxy crashing while accepting connections with newer versions of Tokio.
 
 ## 2.4.0 (2026-09-24)
 
