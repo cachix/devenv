@@ -9,6 +9,6 @@
   "git+https://github.com/cachix/nix-bindings-rust.git?rev=bae083c5ac2a71cf6564f17e1fee4ee17a5eb51f#nix-bindings-store@0.1.0": "02g5fgw2fy4m9hq93yysjynsyx2md2k5y5bdypgs6600kllk4xka",
   "git+https://github.com/cachix/nix-bindings-rust.git?rev=bae083c5ac2a71cf6564f17e1fee4ee17a5eb51f#nix-bindings-util@0.1.0": "02g5fgw2fy4m9hq93yysjynsyx2md2k5y5bdypgs6600kllk4xka",
   "git+https://github.com/cachix/nix-bindings-rust.git?rev=bae083c5ac2a71cf6564f17e1fee4ee17a5eb51f#nix-cmd@0.1.0": "02g5fgw2fy4m9hq93yysjynsyx2md2k5y5bdypgs6600kllk4xka",
-  "git+https://github.com/cachix/secretspec?rev=74e4dfdd3ac1858cef9c9f7b89e321f41b5923d1#secretspec-ipc@0.21.1": "1213dv28qr0ir939qajildim9nyj01n4rbfygxqyqlljxx0lrr99",
-  "git+https://github.com/cachix/secretspec?rev=74e4dfdd3ac1858cef9c9f7b89e321f41b5923d1#secretspec@0.21.1": "1213dv28qr0ir939qajildim9nyj01n4rbfygxqyqlljxx0lrr99"
+  "git+https://github.com/cachix/secretspec?rev=94a94ebdfe27cfdc558a4e1b0bb31ca67933781b#secretspec-ipc@0.21.1": "1fqd4b0p9hdkhjypa5gyzqvnr0ibn2pvcp1jvdcm153452mwpnyk",
+  "git+https://github.com/cachix/secretspec?rev=94a94ebdfe27cfdc558a4e1b0bb31ca67933781b#secretspec@0.21.1": "1fqd4b0p9hdkhjypa5gyzqvnr0ibn2pvcp1jvdcm153452mwpnyk"
 }

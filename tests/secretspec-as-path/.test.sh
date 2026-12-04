@@ -27,6 +27,9 @@ production_path=$(load_key_path --secretspec-profile production)
 test "$path" != "$production_path"
 test "$(cat "$path")" = "test-key"
 test "$(cat "$production_path")" = "production-key"
+if [[ $(uname -s) == Darwin ]]; then
+  test "$(dirname "$path")" = "$(dirname "$production_path")"
+fi
 
 printf 'TLS_KEY=other-store-key\n' > .env.other
 other_path=$(load_key_path --secretspec-provider dotenv:.env.other)
@@ -48,6 +51,17 @@ test -f daemon-key-path
 test "$(cat "$(cat daemon-key-path)")" = "production-key"
 devenv processes down
 daemon_started=0
+
+# A daemon must abort before scheduling tasks if the launcher closes its pipe.
+cat > aborted-daemon.json <<'JSON'
+{"tasks":[],"roots":[],"run_mode":"all"}
+JSON
+if devenv daemon-processes aborted-daemon.json < /dev/null > aborted-daemon.log 2>&1; then
+  echo "daemon started without launcher authorization" >&2
+  exit 1
+fi
+grep -Fq 'Launcher exited before authorizing daemon startup' aborted-daemon.log
+test ! -e aborted-daemon.json
 
 # Exercise the real direnv export path using the ordinary .envrc integration.
 test_tools=$(devenv build outputs.test-tools | jq -er '."outputs.test-tools"')
@@ -105,6 +119,12 @@ read -r _
 for shell, option, script, command in [
         ("bash", "--norc", scripts[0], "print-dev-env"),
         ("bash", "--norc", scripts[0], "direnv-export"),
+        ("bash", "--norc", r'''
+set -euo pipefail
+eval "$(timeout 30s devenv print-dev-env)"
+printf '%s\n' "$TLS_KEY_PATH" "$$"
+read -r _
+''', "timeout"),
         ("bash", "--norc", scripts[1], "direnv"),
         ("zsh", "-f", r'''
 set -eu

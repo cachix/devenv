@@ -3351,9 +3351,8 @@ impl Devenv {
     ///
     /// Instead of fork (which is unsafe in multithreaded programs), this
     /// re-execs the current binary with a hidden `daemon-processes` subcommand.
-    /// Standard input/output are disconnected and the daemon is placed in its
-    /// own process group. This does not create a new Unix session. The caller
-    /// holds the startup lock until the daemon publishes its PID.
+    /// The daemon waits for a byte on its launch pipe before starting tasks.
+    /// The caller holds the startup lock until the daemon publishes its PID.
     async fn spawn_daemon_processes(
         &self,
         mut config: tasks::Config,
@@ -3428,7 +3427,7 @@ impl Devenv {
         cmd.arg("daemon-processes")
             .arg(&config_file)
             .current_dir(&self.devenv_root)
-            .stdin(std::process::Stdio::null())
+            .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
             .stderr(log_file);
 
@@ -3444,6 +3443,25 @@ impl Devenv {
         let mut child = cmd
             .spawn()
             .map_err(|e| miette!("Failed to spawn daemon: {}", e))?;
+        let mut launch = child
+            .stdin
+            .take()
+            .ok_or_else(|| miette!("Missing daemon launch pipe"))?;
+        let started = self
+            .secret_files
+            .handoff_to(Some(child.id()))
+            .and_then(|()| {
+                launch
+                    .write_all(&[1])
+                    .into_diagnostic()
+                    .wrap_err("Failed to authorize daemon startup")
+            });
+        drop(launch);
+        if let Err(error) = started {
+            // Closing the pipe aborts startup before the daemon schedules tasks.
+            let _ = child.wait();
+            return Err(error);
+        }
         wait_for_daemon_pid(
             &mut child,
             &pid_file,
@@ -3451,7 +3469,6 @@ impl Devenv {
             std::time::Duration::from_secs(120),
         )
         .await?;
-        self.secret_files.handoff_to(Some(child.id()))?;
 
         let pid = std::fs::read_to_string(&pid_file)
             .map(|s| s.trim().to_string())

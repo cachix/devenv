@@ -2,6 +2,7 @@
 use miette::{IntoDiagnostic, Result};
 use std::{
     io,
+    path::Path,
     sync::{Arc, Mutex},
 };
 
@@ -91,6 +92,24 @@ fn export_owner_pid() -> io::Result<u32> {
         }
     }
     for _ in 0..128 {
+        if owner.parent <= 1 {
+            break;
+        }
+        // GNU timeout waits for the exporter and exits as soon as it finishes.
+        // Its caller still needs the paths after that intermediate process ends.
+        let executable = owner.executable.file_name();
+        let invocation = if executable.is_some_and(|name| name == "coreutils") {
+            owner
+                .arguments
+                .first()
+                .and_then(|arg| Path::new(arg).file_name())
+        } else {
+            executable
+        };
+        if invocation.is_some_and(|name| name == "timeout" || name == "gtimeout") {
+            owner = file_lease::ProcessInfo::read(owner.parent)?;
+            continue;
+        }
         if owner.executed {
             break;
         }

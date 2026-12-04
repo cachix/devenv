@@ -7,6 +7,7 @@
   outputs.test-tools = pkgs.buildEnv {
     name = "secret-lease-test-tools";
     paths = [
+      pkgs.coreutils
       pkgs.direnv
       pkgs.zsh
       pkgs.fish
