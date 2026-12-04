@@ -304,11 +304,17 @@ in
         ```nix
         let
         mypackage = config.languages.rust.import ./path/to/cargo/project {};
+        workspacePackage = config.languages.rust.import ./path/to/cargo/workspace { workspaceMember = "my-crate"; };
         in {
         languages.rust.enable = true;
-        packages = [ mypackage ];
+        packages = [ mypackage workspacePackage ];
         }
         ```
+
+        `workspaceMember` selects the Cargo workspace member to build when crate2nix
+        does not generate a root crate, or when a non-root workspace member is needed.
+        `packageName` overrides the generated crate2nix derivation name.
+        All other attributes are passed to the crate build's `override` function.
       '';
     };
   };
@@ -368,6 +374,9 @@ in
               cargoToml.package.name or (builtins.baseNameOf (builtins.toString path))
           );
 
+          workspaceMember = args.workspaceMember or null;
+          buildArgs = builtins.removeAttrs args [ "packageName" "workspaceMember" ];
+
           # Use crate2nix IFD to auto-generate
           cargoNix =
             let
@@ -386,8 +395,20 @@ in
                     cargo = toolchain;
                   };
               };
+
+          workspaceMembers = cargoNix.workspaceMembers or { };
+          crateBuild =
+            if workspaceMember != null then
+              workspaceMembers.${workspaceMember}.build
+            else if cargoNix ? rootCrate then
+              cargoNix.rootCrate.build
+            else
+              throw ''
+                `languages.rust.import` requires `workspaceMember` when importing a Cargo workspace.
+                Available workspace members: ${lib.concatStringsSep ", " (builtins.attrNames workspaceMembers)}
+              '';
         in
-        cargoNix.rootCrate.build.override args;
+        crateBuild.override buildArgs;
     }
     (
       {

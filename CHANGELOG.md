@@ -15,6 +15,7 @@
 
 ### Bug Fixes
 
+- Fixed `languages.rust.import` being unable to build crates in Cargo workspaces because workspaces do not have a single root crate ([#3416](https://github.com/cachix/devenv/issues/3416)).
 - Fixed nested input overrides in `devenv.yaml` being silently ignored below the first level ([#3378](https://github.com/cachix/devenv/issues/3378)).
 - Fixed terminal replies arriving out of order in `devenv shell`, which could break color detection in commands such as `gh`.
 - On macOS, `devenv shell` rescans watched files after FSEvents drops notifications without restarting the event stream ([#3403](https://github.com/cachix/devenv/issues/3403)).
