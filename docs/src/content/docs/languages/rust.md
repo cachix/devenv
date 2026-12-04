@@ -369,11 +369,17 @@ Example usage:
 ```nix
 let
 mypackage = config.languages.rust.import ./path/to/cargo/project {};
+workspacePackage = config.languages.rust.import ./path/to/cargo/workspace { workspaceMember = "my-crate"; };
 in {
 languages.rust.enable = true;
-packages = [ mypackage ];
+packages = [ mypackage workspacePackage ];
 }
 ```
+
+` workspaceMember ` selects the Cargo workspace member to build when crate2nix
+does not generate a root crate, or when a non-root workspace member is needed.
+` packageName ` overrides the generated crate2nix derivation name.
+All other attributes are passed to the crate build’s ` override ` function.
 
 
 
