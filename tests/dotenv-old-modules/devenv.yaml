@@ -1,0 +1,5 @@
+inputs:
+  devenv:
+    url: github:cachix/devenv?dir=src/modules
+  nixpkgs:
+    url: github:NixOS/nixpkgs/nixos-25.11
