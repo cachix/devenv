@@ -1837,7 +1837,7 @@ impl Devenv {
     }
 
     async fn dotenv_config(&self) -> Result<DotenvConfig> {
-        const ATTR: &str = "devenv.config.dotenv";
+        const ATTR: &str = "dotenvConfig";
         let activity = devenv_activity::start!(
             Activity::evaluate(format!("Reading {ATTR}")).level(ActivityLevel::Debug)
         );
