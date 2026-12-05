@@ -12,8 +12,17 @@ let
     makeWrapper ${cfg.stack.package}/bin/stack $out/bin/stack \
       ${lib.concatMapStringsSep " \\\n      " (arg: "--add-flags \"${arg}\"") cfg.stack.args}
   '';
-  # ghc.version with removed dots
-  ghcVersion = lib.replaceStrings [ "." ] [ "" ] cfg.package.version;
+  # HLS keys its compilers on the base release version, but GHC now publishes
+  # date-suffixed patch releases (9.12.4.20261102 ships in nixos-26.11).
+  # Stripping dots alone yields "912420261102", which haskell-language-server's
+  # supportedGhcVersions enum rejects. Drop version components after the third
+  # so a date-suffixed patch release maps to the identifier its base release
+  # uses (9.12.4.20261102 -> 9124); shorter versions (9.6.7 -> 967,
+  # 9.12 -> 912) are unchanged.
+  ghcVersion = let
+    parts = lib.splitVersion cfg.package.version;
+    base = lib.take (if lib.length parts > 3 then 3 else lib.length parts) parts;
+  in lib.concatStrings base;
 in
 {
   imports = [
