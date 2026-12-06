@@ -15,6 +15,7 @@
 
 ### Bug Fixes
 
+- `devenv gc` no longer creates a project lock file or `.devenv` state directory in the current directory ([#3426](https://github.com/cachix/devenv/issues/3426)).
 - Fixed nested input overrides in `devenv.yaml` being silently ignored below the first level ([#3378](https://github.com/cachix/devenv/issues/3378)).
 - Fixed terminal replies arriving out of order in `devenv shell`, which could break color detection in commands such as `gh`.
 - On macOS, `devenv shell` rescans watched files after FSEvents drops notifications without restarting the event stream ([#3403](https://github.com/cachix/devenv/issues/3403)).

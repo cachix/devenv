@@ -552,10 +552,16 @@ fn prepare_command(mut cli: Cli, invocation: &Invocation) -> Result<PreparedComm
         Commands::Update { name: None } => UpdatePolicy::All,
         _ => UpdatePolicy::Preserve,
     };
-    let resolved = resolve_project(&project, nix_options.clone(), update)?;
-    resolved.config.check_version(crate_version!())?;
-    resolved.write_lock()?;
-    let config = resolved.config;
+    let is_gc = matches!(&command, Commands::Gc { .. });
+    let config = if is_gc {
+        // GC is global and must not resolve or create a lock file in the current directory.
+        devenv_core::config::Config::default()
+    } else {
+        let resolved = resolve_project(&project, nix_options.clone(), update)?;
+        resolved.config.check_version(crate_version!())?;
+        resolved.write_lock()?;
+        resolved.config
+    };
 
     // --- Resolved settings ---
 
@@ -602,7 +608,7 @@ fn prepare_command(mut cli: Cli, invocation: &Invocation) -> Result<PreparedComm
 
     let is_testing = matches!(&command, Commands::Test { .. });
     // `gc` operates on the global devenv store and doesn't need a project.
-    let require_project_file = !matches!(&command, Commands::Gc { .. });
+    let require_project_file = !is_gc;
     let test_environment = TestEnvironment::for_command(&command)?;
 
     // The frontend must prepare the PTY session before `Devenv` is constructed.
@@ -616,12 +622,20 @@ fn prepare_command(mut cli: Cli, invocation: &Invocation) -> Result<PreparedComm
     let strict_ports = config.strict_ports.unwrap_or(false);
     let require_version_match = config.requires_version_match();
     let shutdown = Shutdown::new();
-    let expose_secretspec_values_to_nix = !matches!(
-        &command,
-        Commands::Machines {
-            command: MachinesCommand::Install { .. }
-        }
-    );
+    let expose_secretspec_values_to_nix = !is_gc
+        && !matches!(
+            &command,
+            Commands::Machines {
+                command: MachinesCommand::Install { .. }
+            }
+        );
+    let devenv_dotfile = if is_gc {
+        Some(devenv_core::paths::resolve_home()?.join("gc"))
+    } else {
+        test_environment
+            .as_ref()
+            .and_then(|environment| environment.dotfile.clone())
+    };
 
     let devenv_options = devenv::DevenvOptions {
         inputs: config.inputs,
@@ -636,9 +650,7 @@ fn prepare_command(mut cli: Cli, invocation: &Invocation) -> Result<PreparedComm
         from_external: from_source.is_some(),
         require_version_match,
         devenv_root: None,
-        devenv_dotfile: test_environment
-            .as_ref()
-            .and_then(|environment| environment.dotfile.clone()),
+        devenv_dotfile,
         devenv_state: test_environment
             .as_ref()
             .map(|environment| environment.state.clone()),
