@@ -160,7 +160,7 @@ pub struct NixpkgsConfig {
     pub permitted_unfree_packages: Vec<String>,
     /// A list of license names to allow.
     /// Uses nixpkgs license attribute names (e.g. `gpl3Only`, `mit`, `asl20`).
-    /// See [nixpkgs license list](https://github.com/NixOS/nixpkgs/blob/master/lib/licenses.nix).
+    /// See [nixpkgs license list](https://github.com/NixOS/nixpkgs/blob/master/lib/licenses/licenses.nix).
     ///
     /// Default: `[]`.
     #[serde(skip_serializing, default)]
@@ -168,7 +168,7 @@ pub struct NixpkgsConfig {
     pub allowlisted_licenses: Vec<String>,
     /// A list of license names to block.
     /// Uses nixpkgs license attribute names (e.g. `unfree`, `bsl11`).
-    /// See [nixpkgs license list](https://github.com/NixOS/nixpkgs/blob/master/lib/licenses.nix).
+    /// See [nixpkgs license list](https://github.com/NixOS/nixpkgs/blob/master/lib/licenses/licenses.nix).
     ///
     /// Default: `[]`.
     #[serde(skip_serializing, default)]
