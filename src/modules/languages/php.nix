@@ -123,7 +123,7 @@ let
           default = { };
           description = ''
             PHP-FPM pool directives. Refer to the "List of pool directives" section of
-            <https://www.php.net/manual/en/install.fpm.configuration.php">
+            <https://www.php.net/manual/en/install.fpm.configuration.php>
             the manual for details. Note that settings names must be
             enclosed in quotes (e.g. `"pm.max_children"` instead of
             `pm.max_children`).
