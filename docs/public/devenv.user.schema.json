@@ -87,6 +87,12 @@
         "prompt_prefix": true,
         "keybindings": {}
       }
+    },
+    "hook": {
+      "$ref": "#/$defs/HookPreferences",
+      "default": {
+        "untrusted_warning": true
+      }
     }
   },
   "additionalProperties": false,
@@ -937,6 +943,17 @@
       "not": {
         "pattern": "(?:^|[\\t\\n\\r ])(?:(?:ctrl|shift)\\+)*ctrl\\+(?:(?:ctrl|shift)\\+)*c(?:$|[\\t\\n\\r ])"
       }
+    },
+    "HookPreferences": {
+      "type": "object",
+      "properties": {
+        "untrusted_warning": {
+          "description": "Show a warning when auto-activation finds an untrusted project.",
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
     }
   }
 }
