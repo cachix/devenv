@@ -10257,6 +10257,10 @@ rec {
             packageId = "devenv-nix-backend";
           }
           {
+            name = "devenv-processes";
+            packageId = "devenv-processes";
+          }
+          {
             name = "globset";
             packageId = "globset";
           }

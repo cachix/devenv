@@ -3008,6 +3008,7 @@ dependencies = [
  "devenv",
  "devenv-mailbox",
  "devenv-nix-backend",
+ "devenv-processes",
  "globset",
  "miette",
  "nix 0.31.3",

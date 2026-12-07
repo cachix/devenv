@@ -732,6 +732,12 @@ async fn run_tests_in_directory(args: &RunArgs) -> Result<Vec<TestResult>> {
 }
 
 fn main() -> Result<ExitCode> {
+    if let Some(code) = devenv_processes::maybe_run_process_guardian() {
+        return Ok(ExitCode::from(code as u8));
+    }
+    if let Some(code) = devenv_processes::maybe_run_capability_helper() {
+        return Ok(ExitCode::from(code as u8));
+    }
     // Dispatch before the Nix/GC runtime and the DEVENV_RUN_TESTS re-exec.
     if let Commands::Pty(pty_args) = Args::parse().command {
         let code = pty::run(
