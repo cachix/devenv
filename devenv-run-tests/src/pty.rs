@@ -6,6 +6,8 @@
 //! - `expect:TEXT` — wait until TEXT appears in session output. Each match
 //!   consumes output up to and including it, so repeated patterns match
 //!   successive occurrences.
+//! - `ready:TEXT` — like `expect:`, but bounded by the startup timeout. Use it
+//!   to wait for the command to come up, which can include evaluation and builds.
 //! - `send:BYTES` — write BYTES to the PTY, decoding printf-style escapes
 //!   (`\003`, `\x03`, `\e`, `\r`, `\n`, `\t`, `\\`).
 //! - `resize:COLSxROWS` — resize the PTY and deliver the resulting SIGWINCH
@@ -34,11 +36,17 @@ use std::time::{Duration, Instant};
 /// capturing PTY output to `transcript`. Mirrors the child's exit status,
 /// with 128+N for death by signal N (so a SIGINT-terminated session reports
 /// 130, like `script -e`). Each `expect` and the final drain are bounded by
-/// `step_timeout`; on expiry the process group is killed and the driver
-/// exits 124. A failed `run` directive exits 125. Input is always sent exactly
-/// once: retrying an interactive command can hide dropped-input bugs or repeat
-/// a non-idempotent action.
-pub fn run(transcript: &Path, command: &str, step_timeout: Duration, size: &str) -> Result<i32> {
+/// `step_timeout`, each `ready` by `startup_timeout`; on expiry the process
+/// group is killed and the driver exits 124. A failed `run` directive exits
+/// 125. Input is always sent exactly once: retrying an interactive command can
+/// hide dropped-input bugs or repeat a non-idempotent action.
+pub fn run(
+    transcript: &Path,
+    command: &str,
+    step_timeout: Duration,
+    startup_timeout: Duration,
+    size: &str,
+) -> Result<i32> {
     let pty = native_pty_system()
         .openpty(parse_size(size)?)
         .map_err(|e| miette!("failed to open pty: {e}"))?;
@@ -154,9 +162,14 @@ pub fn run(transcript: &Path, command: &str, step_timeout: Duration, size: &str)
         if line.is_empty() {
             continue;
         }
-        if let Some(pattern) = line.strip_prefix("expect:") {
+        let wait = match line.split_once(':') {
+            Some(("expect", pattern)) => Some(("expect", pattern, step_timeout)),
+            Some(("ready", pattern)) => Some(("ready", pattern, startup_timeout)),
+            _ => None,
+        };
+        if let Some((directive, pattern, timeout)) = wait {
             let needle = pattern.as_bytes();
-            let deadline = Instant::now() + step_timeout;
+            let deadline = Instant::now() + timeout;
             loop {
                 if let Some(pos) = find(&output[search_pos..], needle) {
                     search_pos += pos + needle.len();
@@ -164,7 +177,7 @@ pub fn run(transcript: &Path, command: &str, step_timeout: Duration, size: &str)
                 }
                 let now = Instant::now();
                 if now >= deadline {
-                    fail_expect("expect timed out", pattern, &output);
+                    fail_expect(&format!("{directive} timed out"), pattern, &output);
                     child_guard.terminate();
                     return Ok(124);
                 }
@@ -174,7 +187,7 @@ pub fn run(transcript: &Path, command: &str, step_timeout: Duration, size: &str)
                     Err(mpsc::RecvTimeoutError::Disconnected) => {
                         if find(&output[search_pos..], needle).is_none() {
                             fail_expect(
-                                "session output ended before expect matched",
+                                &format!("session output ended before {directive} matched"),
                                 pattern,
                                 &output,
                             );

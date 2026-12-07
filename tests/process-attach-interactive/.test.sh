@@ -2,8 +2,9 @@
 
 # PTY merge gate for attaching to a detached native process manager.
 # Sessions are driven by `devenv-run-tests pty`: stdin is a directive script
-# (expect:/send:/run:), so actions follow observed events and every controller
-# command is bounded. Inputs are sent once; a dropped command is a test failure.
+# (ready:/expect:/send:/run:), so actions follow observed events and every
+# controller command is bounded. Inputs are sent once; a dropped command is a
+# test failure.
 # Attach streams replay a log backlog, so an expect can consume a stale
 # occurrence; markers are unique per session to keep matches live.
 # Expected text must lie within one styled span: the TUI emits escape codes
@@ -78,7 +79,7 @@ run_detach_session() {
   marker=$3
   set +e
   devenv-run-tests pty "$output" "$command" >/dev/null <<EOF
-expect:Attached to the running process manager
+ready:Attached to the running process manager
 run:curl -s -o /dev/null http://127.0.0.1:$PORT_ALPHA/$marker
 expect:$marker
 send:\003
@@ -103,11 +104,10 @@ kill -0 "$DAEMON_PID"
 # E04: plain interactive `devenv up` attaches and a second Ctrl-C detaches.
 # Readiness probes can push the startup line out of the visible log backlog.
 # Check readiness directly, then synchronize on a fresh request marker.
-# Allow for lock validation and evaluation before the attach client opens.
 http_is_ready "$PORT_ALPHA"
 set +e
-devenv-run-tests pty --step-timeout 90 plain-up.typescript "devenv up" >/dev/null <<EOF
-expect:Attached to the running process manager
+devenv-run-tests pty plain-up.typescript "devenv up" >/dev/null <<EOF
+ready:Attached to the running process manager
 run:curl -s -o /dev/null http://127.0.0.1:$PORT_ALPHA/plain-up-marker
 expect:plain-up-marker
 send:\003
@@ -139,7 +139,7 @@ http_is_ready "$PORT_ALPHA"
 # like; each cycle's check observes the previous cycle's residue.
 set +e
 devenv-run-tests pty fd-baseline.typescript "devenv processes attach" >/dev/null <<EOF
-expect:Attached to the running process manager
+ready:Attached to the running process manager
 run:sh .fd-count.sh $DAEMON_PID > fd-baseline.txt
 send:\003
 expect:Detach
@@ -160,7 +160,7 @@ for cycle in $(seq 1 5); do
   transcript="repeat-attach-$cycle.typescript"
   set +e
   devenv-run-tests pty "$transcript" "devenv processes attach" >/dev/null <<EOF
-expect:Attached to the running process manager
+ready:Attached to the running process manager
 run:[ ! -s fd-baseline.txt ] || [ "\$(sh .fd-count.sh $DAEMON_PID)" -le "\$(cat fd-baseline.txt)" ]
 run:curl -s -o /dev/null http://127.0.0.1:$PORT_ALPHA/$marker
 expect:$marker
@@ -190,7 +190,7 @@ done
 # row (alpha, always last), and the compact process footer confirms selection.
 set +e
 devenv-run-tests pty attached-commands.typescript "devenv processes attach" >/dev/null <<EOF
-expect:Attached to the running process manager
+ready:Attached to the running process manager
 run:[ ! -s fd-baseline.txt ] || [ "\$(sh .fd-count.sh $DAEMON_PID)" -le "\$(cat fd-baseline.txt)" ]
 run:curl -s -o /dev/null http://127.0.0.1:$PORT_ALPHA/e06-sync-marker
 expect:e06-sync-marker
@@ -264,7 +264,7 @@ fi
 # checks are one-shot.
 set +e
 devenv-run-tests pty stop-manager.typescript "devenv processes attach" >/dev/null <<EOF
-expect:Attached to the running process manager
+ready:Attached to the running process manager
 send:\003
 expect:Detach
 send:s
@@ -287,7 +287,7 @@ start_daemon
 DAEMON_PID=$(sed -n '1p' "$PID_FILE")
 set +e
 devenv-run-tests pty manager-loss.typescript "devenv processes attach" >/dev/null <<EOF
-expect:Attached to the running process manager
+ready:Attached to the running process manager
 run:kill -TERM $DAEMON_PID
 expect:process manager went away
 EOF
