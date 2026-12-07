@@ -3,9 +3,10 @@
 //!
 //! Invoked by `devenv up -d` via re-exec to avoid fork-safety issues in
 //! multithreaded programs. The parent serializes the task config to a JSON
-//! file, disconnects its standard streams, and spawns it in a separate process
-//! group. The implementation does not create a new Unix session.
+//! file and spawns it in a separate process group. The daemon waits for the
+//! launcher to transfer any secret files before starting its tasks.
 
+use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -14,6 +15,18 @@ use miette::{IntoDiagnostic, Result, WrapErr};
 use tokio_shutdown::Shutdown;
 
 pub fn run(config_file: &Path) -> Result<()> {
+    let config_json = std::fs::read_to_string(config_file)
+        .into_diagnostic()
+        .wrap_err("Failed to read daemon config")?;
+    let config: tasks::Config = serde_json::from_str(&config_json).into_diagnostic()?;
+    let _ = std::fs::remove_file(config_file);
+
+    // EOF means the launcher exited before authorizing startup.
+    std::io::stdin()
+        .read_exact(&mut [0])
+        .into_diagnostic()
+        .wrap_err("Launcher exited before authorizing daemon startup")?;
+
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -22,14 +35,6 @@ pub fn run(config_file: &Path) -> Result<()> {
     runtime.block_on(async {
         let shutdown = Shutdown::new();
         shutdown.install_signals().await;
-
-        let config_json = tokio::fs::read_to_string(config_file)
-            .await
-            .into_diagnostic()
-            .wrap_err("Failed to read daemon config")?;
-        let config: tasks::Config = serde_json::from_str(&config_json).into_diagnostic()?;
-
-        let _ = tokio::fs::remove_file(config_file).await;
 
         let tasks_runner = Arc::new(
             tasks::Tasks::builder(
