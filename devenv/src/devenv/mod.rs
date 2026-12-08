@@ -187,9 +187,8 @@ pub struct DevenvOptions {
     /// Process whose exit revokes anonymous `as_path` files. `None` discovers
     /// the consuming shell automatically for environment exports.
     pub secretspec_file_owner: Option<u32>,
-    /// Whether a `devenv.nix` project file is required. Commands that operate
-    /// outside of a project (e.g. `gc`) set this to `false` so they can run
-    /// from any directory.
+    /// Whether to require a `devenv.nix` file when there is no external source
+    /// or module option override.
     pub require_project_file: bool,
 }
 
