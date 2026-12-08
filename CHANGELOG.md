@@ -15,6 +15,7 @@
 
 ### Bug Fixes
 
+- Fixed zsh auto-activation opening a devenv shell with no visible output when prompt initialization redirects terminal I/O, as with Powerlevel10k instant prompt ([#3430](https://github.com/cachix/devenv/issues/3430)).
 - Fixed `languages.haskell` failing to evaluate on nixpkgs channels that
   ship date-suffixed GHC patch releases (nixos-26.11's `9.12.4.20261102`).
   The Haskell Language Server's `supportedGhcVersions` now receives the
