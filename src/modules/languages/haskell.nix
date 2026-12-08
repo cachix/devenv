@@ -19,10 +19,12 @@ let
   # so a date-suffixed patch release maps to the identifier its base release
   # uses (9.12.4.20261102 -> 9124); shorter versions (9.6.7 -> 967,
   # 9.12 -> 912) are unchanged.
-  ghcVersion = let
-    parts = lib.splitVersion cfg.package.version;
-    base = lib.take (if lib.length parts > 3 then 3 else lib.length parts) parts;
-  in lib.concatStrings base;
+  ghcVersion =
+    let
+      parts = lib.splitVersion cfg.package.version;
+      base = lib.take (if lib.length parts > 3 then 3 else lib.length parts) parts;
+    in
+    lib.concatStrings base;
 in
 {
   imports = [
