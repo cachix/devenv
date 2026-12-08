@@ -238,13 +238,27 @@ struct BackendOptions {
     shell_keybindings: devenv_shell::keybindings::ShellKeybindings,
 }
 
-/// Everything needed to execute a config-backed command.
+enum BackendCommand {
+    Project(Box<BackendOptions>),
+    Gc(NixSettings),
+}
+
+impl BackendCommand {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Project(options) => options.command.as_str(),
+            Self::Gc(_) => "gc",
+        }
+    }
+}
+
+/// Everything needed to execute a command with the shared runner.
 ///
 /// Run-wide context and resource guards live here rather than being assigned
 /// to the frontend or backend solely for ownership reasons.
 struct PreparedCommand {
     frontend: FrontendOptions,
-    backend: BackendOptions,
+    backend: BackendCommand,
     discovered_root: Option<PathBuf>,
     test_environment: Option<TestEnvironment>,
     shutdown: Arc<Shutdown>,
@@ -435,22 +449,37 @@ fn enter_discovered_project_root() -> Result<()> {
     enter_root(&root)
 }
 
-/// Prepare a config-backed CLI command for execution.
+/// Prepare a CLI command for execution.
 fn prepare_command(mut cli: Cli, invocation: &Invocation) -> Result<PreparedCommand> {
-    // --- Project discovery and working directory ---
-
-    // Source priority: explicit `--from` / `-O` overrides > a local devenv.nix
-    // (here or in an ancestor) > a binding persisted by `devenv allow --from`.
-    // Profiles persisted by `allow` apply only when no explicit --profile was
-    // supplied.
-    // Has to run before Config::load() reads "./devenv.yaml".
     let original_cwd = env::current_dir().ok();
     let start_dir = invocation.hook_dir.as_deref().or(original_cwd.as_deref());
     let user_config_path = cli
         .user_config
         .as_deref()
         .map(|path| devenv_core::paths::resolve_against(path, start_dir.unwrap_or(Path::new("."))));
-    let command = cli.command;
+
+    if matches!(&cli.command, Commands::Gc {}) {
+        let (mut frontend, _) = prepare_frontend(&cli, user_config_path.as_deref())?;
+        frontend.tui_context = Arc::new(devenv_tui::TuiRunContext {
+            command: Some(cli.command.as_str().to_string()),
+            started_at: Some(Instant::now()),
+            ..Default::default()
+        });
+        let nix_settings =
+            NixSettings::resolve(cli.nix_args.into(), &devenv_core::config::Config::default());
+        return Ok(PreparedCommand {
+            frontend,
+            backend: BackendCommand::Gc(nix_settings),
+            discovered_root: None,
+            test_environment: None,
+            shutdown: Shutdown::new(),
+        });
+    }
+
+    // Source priority: explicit `--from` / `-O` overrides > a local devenv.nix
+    // (here or in an ancestor) > a binding persisted by `devenv allow --from`.
+    // Profiles persisted by `allow` apply only when no explicit --profile was
+    // supplied. Discovery must precede config loading.
     let has_overrides = !cli.input_overrides.nix_module_options.is_empty();
     let mut from_source = cli.from.clone();
     let mut project_root = None;
@@ -494,46 +523,8 @@ fn prepare_command(mut cli: Cli, invocation: &Invocation) -> Result<PreparedComm
         enter_root(root)?;
     }
 
-    // --- Frontend options ---
-
-    let verbosity = resolve_verbosity(&cli.cli_options);
-    let quiet = matches!(verbosity, VerbosityLevel::Quiet);
-    let log_level = match verbosity {
-        VerbosityLevel::Verbose => devenv_tracing::Level::Debug,
-        VerbosityLevel::Quiet => devenv_tracing::Level::Warn,
-        VerbosityLevel::Normal => devenv_tracing::Level::default(),
-    };
-    // `TracingArgs::resolve()` folds legacy `--trace-output` into `tracing_specs`,
-    // so a single walk covers env, --trace-to, and --trace-output.
-    let tracing_specs = cli.tracing_args.resolve().into_diagnostic()?;
-    let tracing_owns_terminal = tracing_specs.iter().any(|s| s.targets_terminal());
-
-    let tui_allowed = command.supports_tui()
-        && !tracing_owns_terminal
-        && !quiet
-        && cli
-            .cli_options
-            .tui_preference()
-            .resolve(env::var_os("CI").is_some() || is_ai_agent());
-
-    let terminal_interactive = terminal::can_use_stdin_interactively();
-    let shell_interactive = matches!(&command, Commands::Shell { cmd: None, .. });
-    let (tui_preferences, shell_keybindings, user_prompt_prefix) = load_user_preferences(
-        tui_allowed,
-        shell_interactive,
-        terminal_interactive,
-        user_config_path.as_deref(),
-    )?;
-    let mut frontend = FrontendOptions {
-        tui_allowed,
-        tui_preferences: Arc::new(tui_preferences),
-        tui_context: Arc::new(devenv_tui::TuiRunContext::default()),
-        shell_keybindings: shell_keybindings.clone(),
-        tracing_owns_terminal,
-        log_level,
-        tracing_specs,
-        verbosity,
-    };
+    let (mut frontend, user_prompt_prefix) = prepare_frontend(&cli, user_config_path.as_deref())?;
+    let command = cli.command;
 
     // --- Project configuration ---
 
@@ -601,8 +592,6 @@ fn prepare_command(mut cli: Cli, invocation: &Invocation) -> Result<PreparedComm
     // --- Command execution ---
 
     let is_testing = matches!(&command, Commands::Test { .. });
-    // `gc` operates on the global devenv store and doesn't need a project.
-    let require_project_file = !matches!(&command, Commands::Gc { .. });
     let test_environment = TestEnvironment::for_command(&command)?;
 
     // The frontend must prepare the PTY session before `Devenv` is constructed.
@@ -651,24 +640,67 @@ fn prepare_command(mut cli: Cli, invocation: &Invocation) -> Result<PreparedComm
         expose_secretspec_values_to_nix,
         redact_shell_output: use_pty,
         secretspec_file_owner,
-        require_project_file,
+        require_project_file: true,
     };
 
+    let backend = BackendCommand::Project(Box::new(BackendOptions {
+        devenv: devenv_options,
+        command,
+        verbosity: frontend.verbosity,
+        nix_debugger,
+        strict_ports,
+        use_pty,
+        shell_keybindings: frontend.shell_keybindings.clone(),
+    }));
     Ok(PreparedCommand {
         frontend,
-        backend: BackendOptions {
-            devenv: devenv_options,
-            command,
-            verbosity,
-            nix_debugger,
-            strict_ports,
-            use_pty,
-            shell_keybindings,
-        },
+        backend,
         discovered_root,
         test_environment,
         shutdown,
     })
+}
+
+fn prepare_frontend(cli: &Cli, user_config_path: Option<&Path>) -> Result<(FrontendOptions, bool)> {
+    let verbosity = resolve_verbosity(&cli.cli_options);
+    let quiet = matches!(verbosity, VerbosityLevel::Quiet);
+    let log_level = match verbosity {
+        VerbosityLevel::Verbose => devenv_tracing::Level::Debug,
+        VerbosityLevel::Quiet => devenv_tracing::Level::Warn,
+        VerbosityLevel::Normal => devenv_tracing::Level::default(),
+    };
+    // `TracingArgs::resolve()` folds legacy `--trace-output` into `tracing_specs`,
+    // so a single walk covers env, --trace-to, and --trace-output.
+    let tracing_specs = cli.tracing_args.resolve().into_diagnostic()?;
+    let tracing_owns_terminal = tracing_specs.iter().any(|s| s.targets_terminal());
+
+    let tui_allowed = cli.command.supports_tui()
+        && !tracing_owns_terminal
+        && !quiet
+        && cli
+            .cli_options
+            .tui_preference()
+            .resolve(env::var_os("CI").is_some() || is_ai_agent());
+
+    let terminal_interactive = terminal::can_use_stdin_interactively();
+    let shell_interactive = matches!(&cli.command, Commands::Shell { cmd: None, .. });
+    let (tui_preferences, shell_keybindings, user_prompt_prefix) = load_user_preferences(
+        tui_allowed,
+        shell_interactive,
+        terminal_interactive,
+        user_config_path,
+    )?;
+    let frontend = FrontendOptions {
+        tui_allowed,
+        tui_preferences: Arc::new(tui_preferences),
+        tui_context: Arc::new(devenv_tui::TuiRunContext::default()),
+        shell_keybindings,
+        tracing_owns_terminal,
+        log_level,
+        tracing_specs,
+        verbosity,
+    };
+    Ok((frontend, user_prompt_prefix))
 }
 
 fn load_user_preferences(
@@ -878,7 +910,7 @@ fn drain_signals(events: mpsc::Receiver<Event>, shutdown: Arc<Shutdown>) {
 }
 
 fn backend_thread_main(
-    options: BackendOptions,
+    options: BackendCommand,
     caller: Caller,
     frontend_tx: tokio_mpsc::Sender<FrontendCommand>,
     event_rx: tokio_mpsc::Receiver<FrontendEvent>,
@@ -1007,11 +1039,14 @@ fn run(prepared: PreparedCommand, caller: Caller) -> Result<CommandResult> {
     // renderer -> PTY shell transition.
     let (frontend_tx, frontend_rx) = tokio_mpsc::channel(16);
     let (event_tx, event_rx) = tokio_mpsc::channel(16);
-    let session_status_line = shell_session_status_line(
-        &backend_options.command,
-        backend_options.use_pty,
-        frontend.tui_preferences.statusline.enabled,
-    );
+    let session_status_line = match &backend_options {
+        BackendCommand::Project(options) => shell_session_status_line(
+            &options.command,
+            options.use_pty,
+            frontend.tui_preferences.statusline.enabled,
+        ),
+        BackendCommand::Gc(_) => None,
+    };
 
     // Eval futures are !Send and run on the block_on task, so the thread
     // itself needs the Nix stack size too, not just the GC-registered workers.
@@ -1111,16 +1146,27 @@ fn launch_repl_thread(devenv: devenv::Devenv) -> Result<()> {
     skip_all,
     fields(
         devenv.caller = caller.as_str(),
-        devenv.command = backend.command.as_str(),
+        devenv.command = backend.name(),
     )
 )]
 async fn run_backend(
-    backend: BackendOptions,
+    backend: BackendCommand,
     shutdown: Arc<Shutdown>,
     frontend_tx: tokio_mpsc::Sender<FrontendCommand>,
     event_rx: tokio_mpsc::Receiver<FrontendEvent>,
     caller: Caller,
 ) -> Result<CommandResult> {
+    let backend = match backend {
+        BackendCommand::Project(options) => *options,
+        BackendCommand::Gc(nix_settings) => {
+            let stats = devenv::collect_garbage(&nix_settings).await?;
+            let mb_freed = stats.bytes_freed / (1024 * 1024);
+            return Ok(CommandResult::Print(format!(
+                "Done. Deleted {} store paths, freed {mb_freed} MB.\n",
+                stats.paths_deleted
+            )));
+        }
+    };
     let mut event_rx = Some(event_rx);
 
     let BackendOptions {
@@ -1421,13 +1467,7 @@ async fn dispatch_command(
             let output = devenv.search(&name).await?;
             Ok(CommandResult::Print(output))
         }
-        Commands::Gc {} => {
-            let (paths_deleted, bytes_freed) = devenv.gc().await?;
-            let mb_freed = bytes_freed / (1024 * 1024);
-            Ok(CommandResult::Print(format!(
-                "Done. Deleted {paths_deleted} store paths, freed {mb_freed} MB.\n"
-            )))
-        }
+        Commands::Gc {} => unreachable!("GC is handled before project initialization"),
         Commands::Info {} => {
             let output = commands::info::run(devenv).await?;
             Ok(CommandResult::Print(format!("{output}\n")))
@@ -2035,6 +2075,13 @@ mod tests {
         }
     }
 
+    fn prepare_project_backend(cli: Cli, invocation: &Invocation) -> BackendOptions {
+        match prepare_command(cli, invocation).unwrap().backend {
+            BackendCommand::Project(options) => *options,
+            BackendCommand::Gc(_) => unreachable!("expected a project command"),
+        }
+    }
+
     #[test]
     fn in_tree_allowed_profiles_reach_resolved_shell_settings() {
         let _lock = PROCESS_STATE_LOCK.lock().unwrap();
@@ -2047,20 +2094,17 @@ mod tests {
         commands::hook::allow(&devenv_home, None, &["base".to_string()]).unwrap();
 
         let cli = <Cli as clap::Parser>::parse_from(["devenv", "shell"]);
-        let prepared = prepare_command(cli, &cli_invocation).unwrap();
-        assert_eq!(prepared.backend.devenv.shell_settings.profiles, ["base"]);
+        let backend = prepare_project_backend(cli, &cli_invocation);
+        assert_eq!(backend.devenv.shell_settings.profiles, ["base"]);
 
         let cli = <Cli as clap::Parser>::parse_from(["devenv", "--profile=explicit", "shell"]);
-        let prepared = prepare_command(cli, &cli_invocation).unwrap();
-        assert_eq!(
-            prepared.backend.devenv.shell_settings.profiles,
-            ["explicit"]
-        );
+        let backend = prepare_project_backend(cli, &cli_invocation);
+        assert_eq!(backend.devenv.shell_settings.profiles, ["explicit"]);
 
         commands::hook::allow(&devenv_home, None, &[]).unwrap();
         let cli = <Cli as clap::Parser>::parse_from(["devenv", "shell"]);
-        let prepared = prepare_command(cli, &cli_invocation).unwrap();
-        assert!(prepared.backend.devenv.shell_settings.profiles.is_empty());
+        let backend = prepare_project_backend(cli, &cli_invocation);
+        assert!(backend.devenv.shell_settings.profiles.is_empty());
     }
 
     #[test]
@@ -2080,10 +2124,10 @@ mod tests {
         ] {
             env::set_current_dir(&subdir).unwrap();
             let cli = <Cli as clap::Parser>::parse_from(args);
-            let prepared = prepare_command(cli, &hook).unwrap();
+            let backend = prepare_project_backend(cli, &hook);
             assert_eq!(env::current_dir().unwrap(), root, "{args:?}");
             assert_eq!(
-                prepared.backend.devenv.shell_cwd.as_deref(),
+                backend.devenv.shell_cwd.as_deref(),
                 Some(subdir.as_path()),
                 "{args:?}"
             );

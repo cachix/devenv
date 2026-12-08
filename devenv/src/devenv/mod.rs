@@ -5,6 +5,8 @@ mod gc;
 mod machines;
 mod search;
 
+pub use gc::collect_garbage;
+
 use self::dotenv::{DotenvConfig, DotenvEnvironment};
 use super::{processes, tasks, util};
 use crate::terminal::IsForegroundTerminal as _;
