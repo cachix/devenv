@@ -37,13 +37,16 @@ type ServiceSeed = ModuleSeed & Required<Pick<ModuleSeed, 'color' | 'darkColor'>
 const colors = ['#73a7f1', '#9a8ee8', '#64b99a', '#df9a62', '#d97583', '#66b7c5'];
 
 const languageSeeds: ModuleSeed[] = [
+  { slug: 'ada', label: 'Ada', icon: 'ada' },
   { slug: 'ansible', label: 'Ansible', icon: 'ansible' },
+  { slug: 'asm', label: 'Assembly', icon: null, aliases: ['asm'] },
   { slug: 'c', label: 'C', icon: 'c', aliases: ['c language', 'gcc', 'clang'] },
   { slug: 'clojure', label: 'Clojure', icon: 'clojure' },
   { slug: 'coffeescript', label: 'CoffeeScript', icon: 'coffeescript', aliases: ['coffee', 'coffeescript'] },
   { slug: 'cplusplus', label: 'C++', icon: 'cplusplus', aliases: ['cpp'] },
   { slug: 'crystal', label: 'Crystal', icon: 'crystal' },
   { slug: 'cue', label: 'CUE', icon: null },
+  { slug: 'd', label: 'D', icon: 'd', aliases: ['d language', 'dlang'] },
   { slug: 'dart', label: 'Dart', icon: 'dart', aliases: ['flutter'] },
   { slug: 'deno', label: 'Deno', icon: 'deno' },
   { slug: 'dotnet', label: '.NET', icon: 'dotnet', aliases: ['dotnet', 'c#', 'f#'] },
@@ -82,6 +85,7 @@ const languageSeeds: ModuleSeed[] = [
   { slug: 'racket', label: 'Racket', icon: 'racket' },
   { slug: 'raku', label: 'Raku', icon: null },
   { slug: 'robotframework', label: 'Robot Framework', icon: 'robotframework' },
+  { slug: 'rocq', label: 'Rocq', icon: null, aliases: ['coq'] },
   { slug: 'ruby', label: 'Ruby', icon: 'ruby', aliases: ['rails'], lines: ['  languages.ruby = {', '    enable = true;', '    version = "3.3";', '  };'] },
   { slug: 'rust', label: 'Rust', icon: 'rust', aliases: ['cargo', 'rustc'], lines: ['  languages.rust = {', '    enable = true;', '    channel = "stable";', '  };'], color: '#CE422B', darkColor: '#E8664A' },
   { slug: 'scala', label: 'Scala', icon: 'scala' },
@@ -96,6 +100,8 @@ const languageSeeds: ModuleSeed[] = [
   { slug: 'unison', label: 'Unison', icon: null },
   { slug: 'v', label: 'V', icon: null },
   { slug: 'vala', label: 'Vala', icon: null },
+  { slug: 'verilog', label: 'Verilog', icon: null, aliases: ['systemverilog'] },
+  { slug: 'vhdl', label: 'VHDL', icon: null },
   { slug: 'zig', label: 'Zig', icon: 'zig' },
 ];
 
