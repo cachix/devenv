@@ -169,7 +169,7 @@ uuid = { version = "1.23", features = ["v4"] }
 which = "8.0.2"
 whoami = "2.1.2"
 xdg = "3.0.0"
-walkdir = "2.5"
+walkdir = "3"
 globset = "0.4"
 url = "2"
 human-repr = "1.1"

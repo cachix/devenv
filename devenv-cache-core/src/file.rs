@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use walkdir::WalkDir;
 
+// Keep directory scans bounded now that walkdir 3 leaves handles open by default.
+const MAX_OPEN_DIRECTORIES: usize = 10;
+
 /// Represents a file that's being tracked for changes
 #[derive(Debug, Clone)]
 pub struct TrackedFile {
@@ -168,7 +171,11 @@ pub fn compute_directory_hash<P: AsRef<Path>>(path: P) -> CacheResult<Option<Str
     let mut entries = Vec::new();
 
     // Skip the root directory itself, sort by file name for consistent ordering
-    for entry in WalkDir::new(path).min_depth(1).sort_by_file_name() {
+    for entry in WalkDir::new(path)
+        .min_depth(1)
+        .sort_by_file_name()
+        .max_open(MAX_OPEN_DIRECTORIES)
+    {
         match entry {
             Ok(entry) => {
                 let entry_path = entry.path().to_string_lossy().into_owned();
@@ -224,7 +231,11 @@ pub fn compute_directory_content_hash<P: AsRef<Path>>(path: P) -> CacheResult<St
     let mut entries = Vec::new();
 
     // Skip the root directory itself, sort by file name for consistent ordering
-    for entry in WalkDir::new(path).min_depth(1).sort_by_file_name() {
+    for entry in WalkDir::new(path)
+        .min_depth(1)
+        .sort_by_file_name()
+        .max_open(MAX_OPEN_DIRECTORIES)
+    {
         match entry {
             Ok(entry) => {
                 let rel = entry
