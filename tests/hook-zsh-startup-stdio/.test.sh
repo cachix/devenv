@@ -32,7 +32,8 @@ devenv() {
 source "$ZDOTDIR/devenv-hook.zsh"
 EOF
 
-devenv-run-tests pty startup.typescript 'env -u DEVENV_ROOT zsh -i' >/dev/null <<'EOF'
+# Skip system zsh startup files so completion setup on the runner cannot prompt.
+devenv-run-tests pty startup.typescript 'env -u DEVENV_ROOT zsh -d -i' >/dev/null <<'EOF'
 expect:outer-prompt>
 send:exit\n
 EOF
