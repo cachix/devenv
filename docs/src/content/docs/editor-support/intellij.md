@@ -9,16 +9,12 @@ For Python projects, most IDEs require direct access to the virtual environment 
 Add this configuration to your `devenv.nix` file:
 
 ```nix
+{ config, ... }:
+
 {
-  enterShell = ''
-    # Create a symlink to the Python virtual environment for IDE compatibility
-    if [ ! -L "$DEVENV_ROOT/venv" ]; then
-        ln -s "$DEVENV_STATE/venv/" "$DEVENV_ROOT/venv"
-    fi
-  '';
+  # Create a symlink to the Python virtual environment for IDE compatibility
+  files."venv".source = "${config.devenv.state}/venv";
 }
 ```
 
-This shell hook automatically creates a `venv` symlink in your project directory when you enter the devenv shell. The symlink points to the actual virtual environment location, allowing your IDE to automatically detect and configure the Python interpreter, installed packages, and development tools.
-
-The conditional check ensures the symlink is only created once, preventing errors on subsequent shell entries.
+A `venv` symlink will be created in your project directory when you enter the devenv shell. The symlink points to the actual virtual environment location, allowing your IDE to automatically detect and configure the Python interpreter, installed packages, and development tools.
