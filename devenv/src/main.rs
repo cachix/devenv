@@ -451,12 +451,14 @@ fn prepare_command(mut cli: Cli, invocation: &Invocation) -> Result<PreparedComm
         .as_deref()
         .map(|path| devenv_core::paths::resolve_against(path, start_dir.unwrap_or(Path::new("."))));
     let command = cli.command;
+    let is_gc = matches!(&command, Commands::Gc {});
+    let project_start_dir = start_dir.filter(|_| !is_gc);
     let has_overrides = !cli.input_overrides.nix_module_options.is_empty();
     let mut from_source = cli.from.clone();
     let mut project_root = None;
     if from_source.is_none()
         && !has_overrides
-        && let Some(cwd) = start_dir
+        && let Some(cwd) = project_start_dir
     {
         project_root = devenv_core::paths::find_project_root(cwd);
         if let Some(root) = project_root.as_deref() {
@@ -483,7 +485,7 @@ fn prepare_command(mut cli: Cli, invocation: &Invocation) -> Result<PreparedComm
 
     let discovered_root = project_root
         .as_deref()
-        .or(start_dir)
+        .or(project_start_dir)
         .filter(|r| Some(*r) != original_cwd.as_deref())
         .map(Path::to_path_buf);
     // When discovery moves us into a parent root, remember the directory the
@@ -542,20 +544,24 @@ fn prepare_command(mut cli: Cli, invocation: &Invocation) -> Result<PreparedComm
     let refresh_fetchers = matches!(&command, Commands::Update { .. });
 
     let input_overrides = InputOverrides::from(cli.input_overrides);
-    let mut project = ProjectConfig::new(".");
-    project.input_overrides = input_overrides.override_inputs.clone();
-    project.source = from_source.as_deref().map(|reference| {
-        ProjectSource::from_reference(reference, &env::current_dir().unwrap_or_default())
-    });
-    let update = match &command {
-        Commands::Update { name: Some(name) } => UpdatePolicy::Input(name),
-        Commands::Update { name: None } => UpdatePolicy::All,
-        _ => UpdatePolicy::Preserve,
+    let config = if is_gc {
+        devenv_core::Config::default()
+    } else {
+        let mut project = ProjectConfig::new(".");
+        project.input_overrides = input_overrides.override_inputs.clone();
+        project.source = from_source.as_deref().map(|reference| {
+            ProjectSource::from_reference(reference, &env::current_dir().unwrap_or_default())
+        });
+        let update = match &command {
+            Commands::Update { name: Some(name) } => UpdatePolicy::Input(name),
+            Commands::Update { name: None } => UpdatePolicy::All,
+            _ => UpdatePolicy::Preserve,
+        };
+        let resolved = resolve_project(&project, nix_options.clone(), update)?;
+        resolved.config.check_version(crate_version!())?;
+        resolved.write_lock()?;
+        resolved.config
     };
-    let resolved = resolve_project(&project, nix_options.clone(), update)?;
-    resolved.config.check_version(crate_version!())?;
-    resolved.write_lock()?;
-    let config = resolved.config;
 
     // --- Resolved settings ---
 
@@ -601,8 +607,6 @@ fn prepare_command(mut cli: Cli, invocation: &Invocation) -> Result<PreparedComm
     // --- Command execution ---
 
     let is_testing = matches!(&command, Commands::Test { .. });
-    // `gc` operates on the global devenv store and doesn't need a project.
-    let require_project_file = !matches!(&command, Commands::Gc { .. });
     let test_environment = TestEnvironment::for_command(&command)?;
 
     // The frontend must prepare the PTY session before `Devenv` is constructed.
@@ -651,7 +655,7 @@ fn prepare_command(mut cli: Cli, invocation: &Invocation) -> Result<PreparedComm
         expose_secretspec_values_to_nix,
         redact_shell_output: use_pty,
         secretspec_file_owner,
-        require_project_file,
+        require_project_file: true,
     };
 
     Ok(PreparedCommand {
@@ -1105,7 +1109,7 @@ fn launch_repl_thread(devenv: devenv::Devenv) -> Result<()> {
         .map_err(|e| miette::miette!("REPL thread panicked: {}", panic_message(e)))?
 }
 
-/// Run the backend: construct Devenv and dispatch the command.
+/// Run a command on the backend thread.
 #[instrument(
     name = "devenv",
     skip_all,
@@ -1132,6 +1136,15 @@ async fn run_backend(
         use_pty,
         shell_keybindings,
     } = backend;
+
+    if matches!(&command, Commands::Gc {}) {
+        let (paths_deleted, bytes_freed) =
+            devenv::collect_garbage(&devenv_options.nix_settings).await?;
+        let mb_freed = bytes_freed / (1024 * 1024);
+        return Ok(CommandResult::Print(format!(
+            "Done. Deleted {paths_deleted} store paths, freed {mb_freed} MB.\n"
+        )));
+    }
 
     let devenv = Devenv::new(devenv_options, shutdown.clone()).await?;
 
@@ -1421,19 +1434,12 @@ async fn dispatch_command(
             let output = devenv.search(&name).await?;
             Ok(CommandResult::Print(output))
         }
-        Commands::Gc {} => {
-            let (paths_deleted, bytes_freed) = devenv.gc().await?;
-            let mb_freed = bytes_freed / (1024 * 1024);
-            Ok(CommandResult::Print(format!(
-                "Done. Deleted {paths_deleted} store paths, freed {mb_freed} MB.\n"
-            )))
-        }
         Commands::Info {} => {
             let output = commands::info::run(devenv).await?;
             Ok(CommandResult::Print(format!("{output}\n")))
         }
-        Commands::Repl {} => {
-            unreachable!("Repl is handled in run_backend before dispatch_command is called")
+        Commands::Gc {} | Commands::Repl {} => {
+            unreachable!("dispatched in run_backend")
         }
         Commands::Build { attributes } => {
             let results = devenv.build(&attributes).await?;
