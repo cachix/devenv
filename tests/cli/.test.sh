@@ -217,7 +217,9 @@ step "gc leaves the current directory and project lock untouched"
   gc_dir=$(mktemp -d)
   trap 'rm -rf "$gc_dir"' EXIT
   export DEVENV_HOME="$gc_dir/devenv-home"
-  gc_args=(--nix-option store "local?root=$gc_dir/store" gc)
+  # Nix rejects symlinked store parents, including /tmp on macOS.
+  gc_store_root="$(cd "$gc_dir" && pwd -P)/store"
+  gc_args=(--nix-option store "local?root=$gc_store_root" gc)
 
   mkdir -p "$gc_dir/empty" "$gc_dir/project" "$DEVENV_HOME/gc"
   ln -s "$gc_dir/missing" "$DEVENV_HOME/gc/stale"
