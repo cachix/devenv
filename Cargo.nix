@@ -29551,15 +29551,10 @@ rec {
       };
       "secretspec" = rec {
         crateName = "secretspec";
-        version = "0.21.1";
+        version = "0.22.0";
         edition = "2024";
         crateBin = [];
-        workspace_member = null;
-        src = pkgs.fetchgit {
-          url = "https://github.com/cachix/secretspec";
-          rev = "94a94ebdfe27cfdc558a4e1b0bb31ca67933781b";
-          sha256 = "1fqd4b0p9hdkhjypa5gyzqvnr0ibn2pvcp1jvdcm153452mwpnyk";
-        };
+        sha256 = "0vj82hp5ipbjhpg6s9d01a83lhf99zq1zaqw9ln3wwyga7ldq2j3";
         dependencies = [
           {
             name = "age";
@@ -29968,14 +29963,9 @@ rec {
       };
       "secretspec-ipc" = rec {
         crateName = "secretspec-ipc";
-        version = "0.21.1";
+        version = "0.22.0";
         edition = "2024";
-        workspace_member = null;
-        src = pkgs.fetchgit {
-          url = "https://github.com/cachix/secretspec";
-          rev = "94a94ebdfe27cfdc558a4e1b0bb31ca67933781b";
-          sha256 = "1fqd4b0p9hdkhjypa5gyzqvnr0ibn2pvcp1jvdcm153452mwpnyk";
-        };
+        sha256 = "088prxp1j3jl2g8dr9v3bwxhklvyddw4ls07wsadxlardynsrayf";
         libName = "secretspec_ipc";
         dependencies = [
           {

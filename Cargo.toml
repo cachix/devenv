@@ -123,7 +123,7 @@ schematic = { version = "0.19", features = [
 secrecy = "0.10"
 # https://github.com/mikaelmello/inquire/pull/330
 file-lease = "0.2"
-secretspec = { git = "https://github.com/cachix/secretspec", rev = "94a94ebdfe27cfdc558a4e1b0bb31ca67933781b" }
+secretspec = "0.22"
 semver = "1"
 serde = { version = "1.0.228", features = ["derive"] }
 # default-features = false drops the `reqwest` feature (remote https
