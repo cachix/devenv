@@ -3294,8 +3294,8 @@ impl Devenv {
                 env: envs,
             };
             manager
-                .start_background_with(start_request, |pid| {
-                    self.secret_files.handoff_to(Some(pid)).wrap_err(
+                .start_background_with(start_request, |scope| {
+                    self.secret_files.handoff_to_scope(scope).wrap_err(
                         "Failed to hand off SecretSpec files to the detached process manager",
                     )
                 })

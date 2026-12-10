@@ -443,12 +443,12 @@ exec "$@"
         self.start_background_with(request, |_| Ok(())).await
     }
 
-    /// Run `before_launch` with the scope leader's PID while the launcher
+    /// Run `before_launch` with the captured scope while the launcher
     /// waits for authorization. If setup fails, closing the pipe aborts startup.
     pub async fn start_background_with(
         &self,
         request: BackgroundStartRequest,
-        before_launch: impl FnOnce(u32) -> Result<()>,
+        before_launch: impl FnOnce(&ProcessScope) -> Result<()>,
     ) -> Result<()> {
         // Serialize the check, launch, and state publication with `down` and
         // other cold starts from concurrent CLI processes.
@@ -537,7 +537,7 @@ exec "$@"
                 .stdin
                 .take()
                 .ok_or_else(|| miette::miette!("Missing external manager launch pipe"))?;
-            before_launch(pid)?;
+            before_launch(&scope)?;
             self.write_state(&state).await?;
             self.write_legacy_pid_marker(pid).await?;
             launch

@@ -1,4 +1,5 @@
 //! Select the consuming process and hand SecretSpec's file lease to it.
+use devenv_processes::ProcessScope;
 use miette::{IntoDiagnostic, Result};
 use std::{
     io,
@@ -58,6 +59,26 @@ impl SecretFiles {
             .into_diagnostic()?;
         }
         Ok(())
+    }
+
+    pub(crate) fn handoff_to_scope(&self, scope: &ProcessScope) -> Result<()> {
+        let lease = self
+            .lease
+            .lock()
+            .map_err(|_| miette::miette!("Secret file lease lock poisoned"))?;
+        let Some(lease) = lease.as_ref() else {
+            return Ok(());
+        };
+
+        let mut watcher = devenv_processes::spawn_scope_watcher(scope)?;
+        let handoff = watcher
+            .id()
+            .ok_or_else(|| miette::miette!("Missing process scope watcher PID"))
+            .and_then(|pid| lease.handoff_to(pid).into_diagnostic());
+        if handoff.is_err() {
+            let _ = watcher.start_kill();
+        }
+        handoff
     }
 }
 

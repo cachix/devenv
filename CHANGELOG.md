@@ -18,7 +18,7 @@
 ### Bug Fixes
 
 - Fixed SecretSpec `as_path` files disappearing when devenv exits after starting a detached external process manager
-  such as process-compose.
+  such as process-compose. Files stay available until the managed process scope exits.
 - `devenv gc` no longer creates a project lock file or `.devenv` state directory in the current directory ([#3426](https://github.com/cachix/devenv/issues/3426)).
 - Fixed zsh auto-activation opening a devenv shell with no visible output when prompt initialization redirects terminal I/O, as with Powerlevel10k instant prompt ([#3430](https://github.com/cachix/devenv/issues/3430)).
 - Fixed `languages.haskell` failing to evaluate on nixpkgs channels that
