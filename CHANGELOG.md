@@ -4,6 +4,7 @@
 
 ### Improvements
 
+- Updated the bundled SecretSpec CLI and library to 0.22.0.
 - Made cache directory traversal more resilient when directories are renamed during a scan.
 - Machines now accept existing NixOS, nix-darwin, and Home Manager configurations from flake inputs.
 - Added Groovy language support via `languages.groovy.enable`. Provides the Groovy CLI, and the language server.

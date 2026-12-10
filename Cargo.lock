@@ -8679,8 +8679,9 @@ dependencies = [
 
 [[package]]
 name = "secretspec"
-version = "0.21.1"
-source = "git+https://github.com/cachix/secretspec?rev=94a94ebdfe27cfdc558a4e1b0bb31ca67933781b#94a94ebdfe27cfdc558a4e1b0bb31ca67933781b"
+version = "0.22.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "430adce851cf733e2c4d1cab1ff04fc9413a900aa0256dde8572dd582e14486e"
 dependencies = [
  "age",
  "anstyle-parse",
@@ -8761,8 +8762,9 @@ dependencies = [
 
 [[package]]
 name = "secretspec-ipc"
-version = "0.21.1"
-source = "git+https://github.com/cachix/secretspec?rev=94a94ebdfe27cfdc558a4e1b0bb31ca67933781b#94a94ebdfe27cfdc558a4e1b0bb31ca67933781b"
+version = "0.22.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ceabacad6f59d1de94e607684a786b7ed3093b5f63a7dcd013540e196ecf1721"
 dependencies = [
  "async-trait",
  "serde",
