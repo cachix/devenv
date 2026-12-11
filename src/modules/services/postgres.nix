@@ -173,11 +173,25 @@ let
       OLDPGHOST="$PGHOST"
       PGHOST=${q runtimeDir}
 
+      # pg_ctl daemonizes the temporary server. A signal during initial
+      # database setup (process-compose gives up on the readiness probe)
+      # would otherwise leave postmaster.pid behind.
+      cleanup_temp_server() {
+        local status=$?
+        trap - EXIT INT TERM
+        pg_ctl -D "$PGDATA" -m fast -w stop || true
+        exit "$status"
+      }
+      trap cleanup_temp_server EXIT
+      trap 'exit 130' INT
+      trap 'exit 143' TERM
+
       pg_ctl -D "$PGDATA" -w start -o "-c unix_socket_directories=${runtimeDir} -c listen_addresses= -p ${toString allocatedPort}"
       ${setupInitialDatabases}
 
       ${runInitialScript}
       pg_ctl -D "$PGDATA" -m fast -w stop
+      trap - EXIT INT TERM
       PGHOST="$OLDPGHOST"
       unset OLDPGHOST
     else
