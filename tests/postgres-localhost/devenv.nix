@@ -1,4 +1,7 @@
+{ config, ... }:
 {
+  env.POSTGRES_READY_PROBE = config.processes.postgres.ready.exec;
+
   services.postgres = {
     enable = true;
     listen_addresses = "localhost";
