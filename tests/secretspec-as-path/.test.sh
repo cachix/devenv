@@ -97,6 +97,31 @@ cat > devenv.local.nix <<'NIX'
 NIX
 start_detached_manager up -d
 check_and_stop_detached_manager
+
+# The test shell still consumes the lease after the last service exits.
+cat > devenv.local.nix <<'NIX'
+{ lib, ... }:
+{
+  process.manager.implementation = "process-compose";
+  process.managers.process-compose.tui.enable = false;
+  processes.secret-reader.exec = lib.mkForce ''
+    until test -s test-key-path; do sleep 0.1; done
+  '';
+  # Override the default enterTest hook to avoid running .test.sh recursively.
+  enterTest = lib.mkForce ''
+    . "$DEVENV_TEST_LIB"
+    launcher_pid=$(cat .devenv/processes.pid)
+    test "$(cat "$TLS_KEY_PATH")" = "production-key"
+    printf '%s\n' "$TLS_KEY_PATH" > test-key-path
+    wait_for_pid_gone "$launcher_pid"
+    # Allow the scope watcher to observe the empty scope.
+    sleep 2
+    test "$(cat "$TLS_KEY_PATH")" = "production-key"
+  '';
+}
+NIX
+devenv test
+wait_for_path_gone "$(cat test-key-path)"
 rm devenv.local.nix
 
 # A daemon must abort before scheduling tasks if the launcher closes its pipe.

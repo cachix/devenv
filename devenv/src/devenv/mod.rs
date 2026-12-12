@@ -3295,6 +3295,10 @@ impl Devenv {
             };
             manager
                 .start_background_with(start_request, |scope| {
+                    // `devenv test` still needs the files after a short-lived manager exits.
+                    if !options.daemon {
+                        return Ok(());
+                    }
                     self.secret_files.handoff_to_scope(scope).wrap_err(
                         "Failed to hand off SecretSpec files to the detached process manager",
                     )
