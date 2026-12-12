@@ -6,6 +6,7 @@
 
 - Updated the bundled SecretSpec CLI and library to 0.22.0.
 - Made cache directory traversal more resilient when directories are renamed during a scan.
+- `devenv processes list` and `devenv processes wait` now work with process-compose, so those projects no longer need to call `process-compose` directly for status and readiness ([#2950](https://github.com/cachix/devenv/issues/2950)).
 - Machines now accept existing NixOS, nix-darwin, and Home Manager configurations from flake inputs.
 - Added Groovy language support via `languages.groovy.enable`. Provides the Groovy CLI, and the language server.
 - Interactive PTY shells now mask exact SecretSpec values before they reach the terminal and scrollback, including original contents of file-backed secrets. Valid terminal queries keep their parameters, and OSC 52 clipboard writes redact the decoded contents.
