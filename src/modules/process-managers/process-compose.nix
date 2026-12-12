@@ -7,6 +7,9 @@ let
   parseProcessDep = import ../lib/parse-process-dep.nix { inherit lib; };
 
   hasProcesses = config.processes != { };
+  formatArgs = lib.cli.toCommandLineShellGNU or lib.cli.toGNUCommandLineShell;
+  managerArgs = config.process.manager.args;
+  backgroundArgs = removeAttrs managerArgs [ "D" "detached" "detached-with-tui" "detach-on-success" ];
 
   # Compute depends_on entries from `before` lists across all processes.
   # If process A says before = ["devenv:processes:B"], then B depends_on A.
@@ -176,7 +179,11 @@ in
 
       process.manager.command = lib.mkDefault ''
         if [[ "''${DEVENV_PROCESS_MANAGER_BACKGROUND:-}" == 1 ]]; then
+          # Devenv already detached. Keep the server in its managed scope.
           export PC_TUI_ENABLED=0
+          process_compose_args=(${formatArgs { } backgroundArgs})
+        else
+          process_compose_args=(${formatArgs { } managerArgs})
         fi
 
         # Ensure the log directory exists
@@ -195,10 +202,9 @@ in
         ''}
 
         # Start a new process-compose server
-        ${lib.getExe cfg.package} \
-          ${(lib.cli.toCommandLineShellGNU or lib.cli.toGNUCommandLineShell) { } config.process.manager.args} \
+        ${lib.getExe cfg.package} "''${process_compose_args[@]}" \
           -t="''${PC_TUI_ENABLED:-${lib.boolToString cfg.tui.enable}}" \
-          up "$@" &
+          up -- "$@" &
       '';
 
       packages = [ cfg.package ];

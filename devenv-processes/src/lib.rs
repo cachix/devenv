@@ -80,6 +80,8 @@ pub use manager_capabilities::{
 };
 pub use pid::{PidStatus, check_pid_file, read_pid, remove_pid, write_pid};
 pub use process_guardian::maybe_run_process_guardian;
+#[cfg(unix)]
+pub use process_guardian::spawn_scope_watcher;
 pub use process_scope::{PreparedProcessScope, ProcessScope, StopPolicy, stop_process_scopes};
 pub use pty::PtyProcess;
 pub use socket_activation::{

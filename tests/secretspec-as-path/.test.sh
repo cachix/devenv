@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-daemon_started=0
+. "$DEVENV_TEST_LIB"
+
+manager_started=0
 cleanup() {
-  if (( daemon_started )); then
-    devenv processes down || true
+  if (( manager_started )); then
+    devenv processes down || devenv shell -- process-compose down || true
   fi
 }
 trap cleanup EXIT
@@ -39,18 +41,88 @@ test "$(cat "$other_path")" = "other-store-key"
 
 # exec must preserve the anonymous-file lease until the command exits.
 devenv shell -- bash -c 'test "$(cat "$TLS_KEY_PATH")" = "production-key"; printf "%s\n" "$TLS_KEY_PATH" > exec-key-path'
+wait_for_path_gone "$(cat exec-key-path)"
 
 # A detached manager must take over the launching CLI's lease.
-devenv up -d
-daemon_started=1
-for _ in {1..100}; do
-  test ! -f daemon-key-path || break
+start_detached_manager() {
+  devenv "$@"
+  manager_started=1
+  wait_until 10 test -s daemon-key-path
+}
+
+check_and_stop_detached_manager() {
+  local key_path reader_pid
+  key_path=$(cat daemon-key-path)
+  reader_pid=$(cat daemon-reader-pid)
+  kill -0 "$reader_pid"
+  test "$(cat "$key_path")" = "production-key"
+  devenv processes down
+  manager_started=0
+  wait_for_pid_gone "$reader_pid"
+  wait_for_path_gone "$key_path"
+  rm daemon-key-path daemon-reader-pid
+}
+
+start_detached_manager up -d
+check_and_stop_detached_manager
+
+cat > devenv.local.nix <<'NIX'
+{
+  process.manager.implementation = "process-compose";
+}
+NIX
+start_detached_manager up -d
+check_and_stop_detached_manager
+start_detached_manager processes start secret-reader
+check_and_stop_detached_manager
+
+# The launcher can die while process-compose and its services are still alive.
+start_detached_manager up -d
+launcher_pid=$(cat .devenv/processes.pid)
+kill -KILL "$launcher_pid"
+wait_for_pid_gone "$launcher_pid"
+key_path=$(cat daemon-key-path)
+for _ in {1..10}; do
+  test "$(cat "$key_path")" = "production-key"
   sleep 0.1
 done
-test -f daemon-key-path
-test "$(cat "$(cat daemon-key-path)")" = "production-key"
-devenv processes down
-daemon_started=0
+check_and_stop_detached_manager
+
+# Keep process-compose in the managed scope when it is configured to detach.
+cat > devenv.local.nix <<'NIX'
+{
+  process.manager.implementation = "process-compose";
+  process.manager.args.detached = true;
+}
+NIX
+start_detached_manager up -d
+check_and_stop_detached_manager
+
+# The test shell still consumes the lease after the last service exits.
+cat > devenv.local.nix <<'NIX'
+{ lib, ... }:
+{
+  process.manager.implementation = "process-compose";
+  process.managers.process-compose.tui.enable = false;
+  processes.secret-reader.exec = lib.mkForce ''
+    until test -s test-key-path; do sleep 0.1; done
+  '';
+  # Override the default enterTest hook to avoid running .test.sh recursively.
+  enterTest = lib.mkForce ''
+    . "$DEVENV_TEST_LIB"
+    launcher_pid=$(cat .devenv/processes.pid)
+    test "$(cat "$TLS_KEY_PATH")" = "production-key"
+    printf '%s\n' "$TLS_KEY_PATH" > test-key-path
+    wait_for_pid_gone "$launcher_pid"
+    # Allow the scope watcher to observe the empty scope.
+    sleep 2
+    test "$(cat "$TLS_KEY_PATH")" = "production-key"
+  '';
+}
+NIX
+devenv test
+wait_for_path_gone "$(cat test-key-path)"
+rm devenv.local.nix
 
 # A daemon must abort before scheduling tasks if the launcher closes its pipe.
 cat > aborted-daemon.json <<'JSON'
@@ -90,10 +162,6 @@ def wait_for_revocation(path):
         time.sleep(0.01)
     assert not os.path.exists(path), f"secret outlived its owner: {path}"
 
-
-for path_file in ["exec-key-path", "daemon-key-path"]:
-    with open(path_file) as source:
-        wait_for_revocation(source.read().strip())
 
 scripts = [
     r"""
