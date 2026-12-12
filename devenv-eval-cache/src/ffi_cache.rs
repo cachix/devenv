@@ -76,6 +76,9 @@ pub struct CachingConfig {
     /// Environment variable names to exclude from cache invalidation
     /// (e.g., vars already tracked via NixArgs).
     pub excluded_envs: Vec<String>,
+    /// Project root to store as a token, so rows stay valid when the
+    /// project moves (`DEVENV_RELOCATABLE_EVAL_CACHE=1`).
+    pub relocatable_root: Option<PathBuf>,
 }
 
 /// Long-lived accumulator of distinct file/env operations observed during Nix
