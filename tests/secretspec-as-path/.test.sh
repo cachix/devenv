@@ -45,8 +45,9 @@ wait_for_path_gone "$(cat exec-key-path)"
 
 # A detached manager must take over the launching CLI's lease.
 start_detached_manager() {
-  devenv "$@"
+  # Plain up must return even when only the manager arguments request detachment.
   manager_started=1
+  timeout 300 devenv "$@"
   wait_until 10 test -s daemon-key-path
 }
 
@@ -97,6 +98,23 @@ cat > devenv.local.nix <<'NIX'
 NIX
 start_detached_manager up -d
 check_and_stop_detached_manager
+
+# When the Nix arguments alone request detachment, devenv must still
+# own the start. Otherwise the server escapes and loses the file.
+start_detached_manager up secret-reader
+check_and_stop_detached_manager
+
+cat > devenv.local.nix <<'NIX'
+{
+  process.manager.implementation = "overmind";
+  process.manager.args.daemonize = true;
+}
+NIX
+# Overmind reads this file itself, after the launcher has prepared its env.
+printf 'OVERMIND_DAEMONIZE=true\n' > .overmind.env
+start_detached_manager up
+check_and_stop_detached_manager
+rm .overmind.env
 
 # The test shell still consumes the lease after the last service exits.
 cat > devenv.local.nix <<'NIX'

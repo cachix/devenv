@@ -106,4 +106,28 @@ http_is_ready "$PORT"
 devenv processes down
 wait_for_http_gone "$PORT" 30
 
+# A foreground launcher must propagate the manager's exit status.
+cat > devenv.local.nix <<'NIX'
+{ pkgs, ... }:
+{
+  process.managers.process-compose.package = pkgs.writeShellScriptBin "process-compose" "exit 23";
+}
+NIX
+status=0
+devenv up || status=$?
+test "$status" -eq 23
+
+# A synchronous manager can also fail. An earlier job from the before
+# hook must not supply the launcher's exit status.
+cat > devenv.local.nix <<'NIX'
+{ lib, ... }:
+{
+  process.manager.before = "(exit 17) &";
+  process.manager.command = lib.mkForce "(exit 29)";
+}
+NIX
+status=0
+devenv up || status=$?
+test "$status" -eq 29
+
 echo "All process-compose compatibility tests passed!"

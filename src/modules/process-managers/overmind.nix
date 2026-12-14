@@ -5,6 +5,9 @@
 }:
 let
   cfg = config.process.managers.overmind;
+  formatArgs = lib.cli.toCommandLineShellGNU or lib.cli.toGNUCommandLineShell;
+  managerArgs = config.process.manager.args;
+  detachFlags = [ "D" "daemonize" ];
   processManagerTypes = import ../lib/process-manager-types.nix { inherit lib; };
 
   # tmux 3.7c requires an explicit allocator choice on Darwin. Some nixpkgs
@@ -117,6 +120,7 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    process.manager.detach = lib.any (flag: (managerArgs.${flag} or false) == true) detachFlags;
     process.manager.args = {
       "root" = config.devenv.root;
       "socket" = "${config.devenv.runtime}/overmind.sock";
@@ -124,11 +128,16 @@ in
     };
 
     process.manager.command = lib.mkDefault ''
-      ${lib.getExe cfg.package} start \
-        ${
-          (lib.cli.toCommandLineShellGNU or lib.cli.toGNUCommandLineShell) { } config.process.manager.args
-        } \
-        "$@" &
+      if [[ "''${DEVENV_PROCESS_MANAGER_BACKGROUND:-}" == 1 ]]; then
+        # Overmind loads .overmind.env itself, so removing -D alone is insufficient.
+        ${lib.getExe cfg.package} start ${formatArgs { } (removeAttrs managerArgs detachFlags)} \
+          --daemonize=false -- "$@" &
+      else
+        # A foreground launch must stay in the foreground even if .overmind.env
+        # enables daemonization. Preserve explicit flags for older CLIs.
+        ${lib.getExe cfg.package} start ${formatArgs { } managerArgs} \
+          ${lib.optionalString (!config.process.manager.detach) "--daemonize=false"} -- "$@" &
+      fi
     '';
 
     packages = [ cfg.package ];

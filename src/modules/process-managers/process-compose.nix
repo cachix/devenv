@@ -9,7 +9,8 @@ let
   hasProcesses = config.processes != { };
   formatArgs = lib.cli.toCommandLineShellGNU or lib.cli.toGNUCommandLineShell;
   managerArgs = config.process.manager.args;
-  backgroundArgs = removeAttrs managerArgs [ "D" "detached" "detached-with-tui" "detach-on-success" ];
+  detachFlags = [ "D" "detached" "detached-with-tui" ];
+  backgroundArgs = removeAttrs managerArgs (detachFlags ++ [ "detach-on-success" ]);
 
   # Compute depends_on entries from `before` lists across all processes.
   # If process A says before = ["devenv:processes:B"], then B depends_on A.
@@ -163,6 +164,7 @@ in
         }
       ];
 
+      process.manager.detach = lib.any (flag: (managerArgs.${flag} or false) == true) detachFlags;
       process.manager.args = {
         "config" = cfg.configFile;
         "disable-dotenv" = true;
@@ -182,8 +184,12 @@ in
           # Devenv already detached. Keep the server in its managed scope.
           export PC_TUI_ENABLED=0
           process_compose_args=(${formatArgs { } backgroundArgs})
+          # Treat names as positional arguments. A self-detaching launcher
+          # on older CLIs appends -t=false, so it cannot use this separator.
+          process_compose_up=(up --)
         else
           process_compose_args=(${formatArgs { } managerArgs})
+          process_compose_up=(up ${lib.optionalString (!config.process.manager.detach) "--"})
         fi
 
         # Ensure the log directory exists
@@ -204,7 +210,7 @@ in
         # Start a new process-compose server
         ${lib.getExe cfg.package} "''${process_compose_args[@]}" \
           -t="''${PC_TUI_ENABLED:-${lib.boolToString cfg.tui.enable}}" \
-          up -- "$@" &
+          "''${process_compose_up[@]}" "$@" &
       '';
 
       packages = [ cfg.package ];

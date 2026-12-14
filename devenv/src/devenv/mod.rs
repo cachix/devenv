@@ -2951,6 +2951,18 @@ impl Devenv {
         .in_activity(&phase4)
         .await?;
 
+        // A self-daemonizing manager would leave our process scope and lose
+        // its secret files. Treat configured detachment like `up -d`, but
+        // leave `devenv test` in charge of its own lease and shutdown.
+        if !manager_descriptor.is_native() && options.mode == ClientRunMode::Follow {
+            let detach = self.backend.eval_devenv(&["processManagerDetach"]).await?;
+            if serde_json::from_str::<bool>(&detach).into_diagnostic()? {
+                options.mode = ClientRunMode::ReturnAfterStart;
+                options.daemon = true;
+                options.log_to_file = true;
+            }
+        }
+
         if options.mode == ClientRunMode::ReturnAfterStart {
             manager_descriptor.require(processes::ManagerOperation::BackgroundStart)?;
         }
