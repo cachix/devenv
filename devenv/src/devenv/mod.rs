@@ -2254,6 +2254,7 @@ impl Devenv {
     }
 
     /// Run tasks and return their outputs as JSON string.
+    #[allow(clippy::too_many_arguments)]
     pub async fn tasks_run(
         &self,
         roots: Vec<String>,
@@ -2262,8 +2263,9 @@ impl Devenv {
         cli_inputs: Vec<String>,
         input_json: Option<String>,
         verbosity: VerbosityLevel,
+        strict_ports: bool,
     ) -> Result<String> {
-        self.reserve_running_ports().await;
+        self.prepare_process_ports(strict_ports).await;
         self.setup_cachix().await?;
         if roots.is_empty() {
             bail!("No tasks specified.");
@@ -2307,6 +2309,9 @@ impl Devenv {
             builder = builder.with_process_owner(owner);
         }
         let tasks = builder.build().await?;
+
+        // Release the listeners before task dependencies bind their assigned ports.
+        drop(self.port_allocator.take_reservations());
 
         // Stop processes started as task dependencies. Without this they are
         // orphaned: devenv spawns every process into its own session, so they
@@ -2580,11 +2585,7 @@ impl Devenv {
     }
 
     pub async fn test(&self, verbosity: VerbosityLevel, strict_ports: bool) -> Result<()> {
-        // Enable port allocation before assemble so that ports resolved
-        // during Nix evaluation (e.g. in enterTest) are properly allocated.
-        self.port_allocator.set_strict(strict_ports);
-        self.port_allocator.set_enabled(true);
-        self.reserve_running_ports().await;
+        self.prepare_process_ports(strict_ports).await;
         self.setup_cachix().await?;
 
         // ── Phase 1: Configuring shell ──────────────────────────────
@@ -2802,10 +2803,7 @@ impl Devenv {
         options: ProcessOptions,
         verbosity: VerbosityLevel,
     ) -> Result<ProcessStartOutcome> {
-        // Set strict port mode before backend init triggers port allocation.
-        self.port_allocator.set_strict(options.strict_ports);
-        self.port_allocator.set_enabled(true);
-        self.reserve_running_ports().await;
+        self.prepare_process_ports(options.strict_ports).await;
         self.setup_cachix().await?;
 
         // ── Phase 1: Configuring shell ──────────────────────────────
@@ -3794,9 +3792,11 @@ impl Devenv {
         self.load_running_ports(false).await;
     }
 
-    /// Reserve ports already in use by a running native process manager so
-    /// that process-starting commands do not hand them out again.
-    pub async fn reserve_running_ports(&self) {
+    /// Configure allocation before the first Nix evaluation (including Cachix
+    /// setup), even when there is no manager to supply existing assignments.
+    async fn prepare_process_ports(&self, strict_ports: bool) {
+        self.port_allocator.set_strict(strict_ports);
+        self.port_allocator.set_enabled(true);
         self.load_running_ports(true).await;
     }
 
@@ -3812,7 +3812,7 @@ impl Devenv {
     /// guard.
     ///
     /// Best-effort: failures are logged and do not propagate.
-    async fn load_running_ports(&self, enable_new_allocations: bool) {
+    async fn load_running_ports(&self, wait_for_assignments: bool) {
         // A healthy native manager has both a live PID file and an answering
         // socket. If the PID file is not alive, fall back to the generic
         // running-processes check and do not seed from the socket.
@@ -3830,7 +3830,7 @@ impl Devenv {
             &socket_path,
             &processes::ApiRequest::Ports,
         );
-        let response = if enable_new_allocations {
+        let response = if wait_for_assignments {
             // Allocating without the manager's assignments would hand out
             // ports that differ from the running processes, so wait for them.
             request.await
@@ -3858,9 +3858,6 @@ impl Devenv {
                         "Seeded port allocator from native manager"
                     );
                     self.port_allocator.seed(&seeds);
-                    if enable_new_allocations {
-                        self.port_allocator.set_enabled(true);
-                    }
                 }
             }
             Ok(_) => {
@@ -4638,7 +4635,7 @@ fn secretspec_text(name: &str, value: &[u8]) -> Result<String> {
 /// already gone; its API socket can keep answering for a window after the PID
 /// file is removed. Seeding those stale allocations made a second project reuse
 /// a port the first still held, crashing its process with "address already in
-/// use". See `Devenv::reserve_running_ports`.
+/// use". See `Devenv::prepare_process_ports`.
 fn native_manager_seedable(pid_status: Option<&processes::PidStatus>) -> bool {
     matches!(pid_status, Some(processes::PidStatus::Running(_)))
 }
