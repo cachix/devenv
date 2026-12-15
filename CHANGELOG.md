@@ -17,6 +17,7 @@
 
 ### Bug Fixes
 
+- Updated bundled Nix to 2.36.1, which fixes downloads that could stall and errors when a binary cache is missing store paths.
 - SecretSpec `as_path` files now stay available while detached processes run under external managers such as
   process-compose. During `devenv test`, the files remain readable until the tests finish even if the manager exits first.
 - `devenv up` now honors process-compose and Overmind detach flags in `process.manager.args` while keeping services
