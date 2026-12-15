@@ -133,7 +133,7 @@ fn main_inner() -> Result<()> {
             }
             Commands::HookShouldActivate => {
                 let home = devenv_core::paths::resolve_home()?;
-                return commands::hook::should_activate(&home);
+                return commands::hook::should_activate(&home, cli.user_config.as_deref());
             }
             Commands::DaemonProcesses { config_file } => {
                 return commands::daemon_processes::run(config_file);
