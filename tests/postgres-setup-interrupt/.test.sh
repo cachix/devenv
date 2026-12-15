@@ -73,23 +73,38 @@ wait "$pid" || status=$?
 echo "SETUP_STATUS=$status"
 cat "$MOCK_LOG"
 
-fail=0
-if grep -q 'pg_ctl .* stop' "$MOCK_LOG"; then
-  echo "STOP=yes"
-else
-  echo "STOP=no"
-  fail=1
+test "$status" -eq 130
+grep -q 'pg_ctl .* stop' "$MOCK_LOG"
+test ! -f "$PGDATA/postmaster.pid"
+test ! -f "$PGDATA/.devenv_initialized"
+
+# Restarting must preserve the partial cluster without replaying SQL or
+# claiming readiness. Avoid sleeping on a second invocation of mock psql.
+export MOCK_PSQL_SLEEP=0
+cp "$MOCK_LOG" "$work/before-retry"
+touch "$PGDATA/user-data"
+if "$setup" >"$work/retry.log" 2>&1; then
+  echo "Incomplete database was accepted on restart"
+  exit 1
 fi
-if [[ -f $PGDATA/postmaster.pid ]]; then
-  echo "PIDFILE=left"
-  fail=1
-else
-  echo "PIDFILE=gone"
-fi
-if [[ -f $PGDATA/.devenv_initialized ]]; then
-  echo "MARKER=present"
-  fail=1
-else
-  echo "MARKER=absent"
-fi
-exit "$fail"
+grep -F "initialization did not finish in $PGDATA" "$work/retry.log"
+cmp "$work/before-retry" "$MOCK_LOG"
+test -f "$PGDATA/user-data"
+test ! -f "$PGDATA/.devenv_initialized"
+
+# Moving the partial cluster aside allows a clean setup and a normal restart.
+mv "$PGDATA" "$work/partial"
+"$setup"
+test -f "$PGDATA/.devenv_initialized"
+test ! -f "$PGDATA/postmaster.pid"
+cp "$MOCK_LOG" "$work/after-setup"
+"$setup"
+cmp "$work/after-setup" "$MOCK_LOG"
+
+# Older installations may already have a cluster without any marker.
+export PGDATA=$work/legacy
+mkdir "$PGDATA"
+touch "$PGDATA/PG_VERSION"
+"$setup"
+test -f "$PGDATA/.devenv_initialized"
+cmp "$work/after-setup" "$MOCK_LOG"

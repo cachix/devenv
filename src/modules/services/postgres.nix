@@ -151,13 +151,23 @@ let
     set -euo pipefail
     export PATH=${postgresPkg}/bin:${pkgs.coreutils}/bin
 
+    # initdb needs an empty directory. Keep the marker next to it until
+    # the temporary server has stopped and all initialization has finished.
+    initializing="$PGDATA.devenv-initializing"
     POSTGRES_RUN_INITIAL_SCRIPT="false"
     if [[ ! -d "$PGDATA" ]]; then
+      mkdir -p "$(dirname "$PGDATA")"
+      touch "$initializing"
       initdb ${lib.concatStringsSep " " cfg.initdbArgs}
       POSTGRES_RUN_INITIAL_SCRIPT="true"
       echo
       echo "PostgreSQL initdb process complete."
       echo
+    elif [[ -e "$initializing" ]]; then
+      echo "PostgreSQL initialization did not finish in $PGDATA." >&2
+      echo "Check that PostgreSQL has stopped and move $PGDATA aside to retry with a fresh database." >&2
+      echo "To keep the data, finish initialization manually before removing $initializing." >&2
+      exit 1
     fi
 
     # Setup config
@@ -194,15 +204,15 @@ let
       trap - EXIT INT TERM
       PGHOST="$OLDPGHOST"
       unset OLDPGHOST
+      mv "$initializing" "$PGDATA/.devenv_initialized"
     else
       echo
       echo "PostgreSQL database directory appears to contain a database; Skipping initialization"
       echo
+      # Existing clusters may predate the initialization markers.
+      touch "$PGDATA/.devenv_initialized"
     fi
     unset POSTGRES_RUN_INITIAL_SCRIPT
-
-    # Create a file marker to indicate PostgreSQL has completed initialization
-    touch "$PGDATA/.devenv_initialized"
   '';
   startScript = pkgs.writeShellScriptBin "start-postgres" ''
     set -euo pipefail

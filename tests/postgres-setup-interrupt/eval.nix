@@ -1,14 +1,16 @@
 # Build setup-postgres with stand-in initdb/pg_ctl/psql so the interrupt
 # path can be tested without a real PostgreSQL server.
-{ pkgs ? import <nixpkgs> { }
-, postgresNix
+{
+  pkgs ? import <nixpkgs> { },
+  postgresNix,
 }:
 let
   lib = pkgs.lib;
   mockInitdb = pkgs.writeShellScriptBin "initdb" ''
     set -eu
     mkdir -p "$PGDATA"
-    touch "$PGDATA/PG_VERSION"
+    # Real initdb creates a writable config before setup copies over it.
+    touch "$PGDATA/PG_VERSION" "$PGDATA/postgresql.conf"
   '';
   mockPgCtl = pkgs.writeShellScriptBin "pg_ctl" ''
     set -eu
