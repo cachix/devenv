@@ -95,6 +95,7 @@ in
   imports = [ ./extra.nix ];
   env.ALLOCATED_PORT = toString allocatedPort;
 
+  tasks."test:unrelated".exec = "touch unrelated-ran";
   tasks."test:port" = {
     wantedBy = [ ];
     after = [ "devenv:processes:web" ];
@@ -244,6 +245,10 @@ wait_until 15 tcp_is_ready "$repo1_process_port" || { cat repo1/up.log; exit 1; 
 
   rm -f allocated-port task-port
   echo 'strict_ports: true' > devenv.local.yaml
+  # The graph contains web, but this task does not start it.
+  devenv --no-tui tasks run test:unrelated
+  test -f unrelated-ran
+  test ! -f allocated-port
   if devenv --no-tui tasks run test:port > strict.log 2>&1; then
     echo "Expected strict port allocation to fail before starting web"
     exit 1
@@ -283,9 +288,17 @@ fi
 repo2_pid_file=$(manager_pid_file repo2)
 wait_until 15 test -s "$repo2_pid_file" || { cat repo2/up.log; exit 1; }
 # Reuse the running manager's assignment and leave its server running.
-(cd repo2 && devenv --no-tui tasks run test:port)
-test "$(cat repo2/task-port)" = "$repo2_process_port"
-tcp_is_ready "$repo2_process_port"
+(
+  cd repo2
+  for strict in false true; do
+    echo "strict_ports: $strict" > devenv.local.yaml
+    rm -f task-port
+    devenv --no-tui tasks run test:port
+    test "$(cat task-port)" = "$repo2_process_port"
+    tcp_is_ready "$repo2_process_port"
+  done
+  rm devenv.local.yaml
+)
 
 repo2_shell_port=$(cd repo2 && devenv --no-tui shell -- printenv ALLOCATED_PORT | tail -n 1 | tr -d '[:space:]')
 if [ "$repo2_shell_port" != "$repo2_process_port" ]; then
