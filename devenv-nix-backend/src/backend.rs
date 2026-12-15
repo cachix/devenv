@@ -28,6 +28,7 @@
 //! )?;
 //! ```
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -1603,20 +1604,57 @@ in cfg // {{
     Ok(nixpkgs_config_path)
 }
 
+fn normalize_substituter_uri(uri: &str) -> &str {
+    uri.trim_end_matches('/')
+}
+
+fn missing_substituters<'a>(configured: &str, extra: &'a [String]) -> Vec<&'a str> {
+    let mut existing: HashSet<&str> = configured
+        .split_whitespace()
+        .map(normalize_substituter_uri)
+        .collect();
+    extra
+        .iter()
+        .map(String::as_str)
+        .filter(|uri| existing.insert(normalize_substituter_uri(uri)))
+        .collect()
+}
+
+fn missing_trusted_public_keys<'a>(configured: &str, extra: &'a [String]) -> Vec<&'a str> {
+    let mut existing: HashSet<&str> = configured.split_whitespace().collect();
+    extra
+        .iter()
+        .map(String::as_str)
+        .filter(|key| existing.insert(key))
+        .collect()
+}
+
 pub fn apply_substituters_and_keys(store: &Store, store_settings: &StoreSettings) {
     let mut store = store.clone();
-    for substituter in &store_settings.extra_substituters {
-        if let Err(e) = store.add_substituter(substituter).to_miette() {
-            tracing::warn!("Failed to add substituter {}: {}", substituter, e);
+    if !store_settings.extra_substituters.is_empty() {
+        let configured = settings::get("substituters").unwrap_or_else(|e| {
+            tracing::debug!(error = %e, "failed to read substituters setting");
+            String::new()
+        });
+        // Skip substituters already in the effective Nix config: Nix's
+        // `addSubstituter` eagerly initializes all default substituters
+        // in-process, which fails on daemon-only private caches.
+        for substituter in missing_substituters(&configured, &store_settings.extra_substituters) {
+            if let Err(e) = store.add_substituter(substituter).to_miette() {
+                tracing::warn!("Failed to add substituter {}: {}", substituter, e);
+            }
         }
     }
     if !store_settings.extra_trusted_public_keys.is_empty() {
-        let keys: Vec<&str> = store_settings
-            .extra_trusted_public_keys
-            .iter()
-            .map(String::as_str)
-            .collect();
-        if let Err(e) = store.add_trusted_public_keys(&keys).to_miette() {
+        let configured = settings::get("trusted-public-keys").unwrap_or_else(|e| {
+            tracing::debug!(error = %e, "failed to read trusted-public-keys setting");
+            String::new()
+        });
+        let keys =
+            missing_trusted_public_keys(&configured, &store_settings.extra_trusted_public_keys);
+        if !keys.is_empty()
+            && let Err(e) = store.add_trusted_public_keys(&keys).to_miette()
+        {
             tracing::warn!("Failed to add trusted public keys: {}", e);
         }
     }
@@ -1766,7 +1804,10 @@ pub fn apply_remote_builders(builders: &str) -> Result<()> {
 mod tests {
     use std::sync::Arc;
 
-    use super::{cache_key_for, core_config_watch_paths, write_nixpkgs_config};
+    use super::{
+        cache_key_for, core_config_watch_paths, missing_substituters, missing_trusted_public_keys,
+        write_nixpkgs_config,
+    };
     use crate::primops::{AllocatePortPrimop, PrimopRegistry};
     use devenv_core::{PortAllocator, bootstrap_args::BootstrapArgs, config::NixpkgsConfig};
     use serde::Serialize;
@@ -1821,5 +1862,42 @@ mod tests {
         assert!(config.contains("allow_unfree: true"));
         assert!(config.contains("permitted_unfree_packages:"));
         assert!(config.contains("else\n      unfreePackageError;"));
+    }
+
+    #[test]
+    fn missing_substituters_skips_already_configured() {
+        let configured = "https://cache.nixos.org/ https://devenv.cachix.org s3://private-bucket?endpoint=https://r2.example&region=auto";
+        let extra = vec!["https://devenv.cachix.org".to_string()];
+
+        assert!(missing_substituters(configured, &extra).is_empty());
+    }
+
+    #[test]
+    fn missing_substituters_normalizes_trailing_slashes_and_keeps_missing() {
+        let configured = "https://cache.nixos.org/ https://devenv.cachix.org/";
+        let extra = vec![
+            "https://devenv.cachix.org".to_string(),
+            "https://other.cachix.org".to_string(),
+            "https://other.cachix.org/".to_string(),
+        ];
+
+        assert_eq!(
+            missing_substituters(configured, &extra),
+            vec!["https://other.cachix.org"]
+        );
+    }
+
+    #[test]
+    fn missing_trusted_public_keys_skips_already_configured() {
+        let configured = "cache.nixos.org-1:abc= devenv.cachix.org-1:def=";
+        let extra = vec![
+            "devenv.cachix.org-1:def=".to_string(),
+            "other.cachix.org-1:ghi=".to_string(),
+        ];
+
+        assert_eq!(
+            missing_trusted_public_keys(configured, &extra),
+            vec!["other.cachix.org-1:ghi="]
+        );
     }
 }
