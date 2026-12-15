@@ -26,6 +26,7 @@
   base release identifier (`9124`) instead of the dots-stripped full
   version (`912420261102`), which the language server's version enum
   rejects.
+- Fixed `devenv shell` failing for projects whose `devenv.lock` pins devenv modules from before 2.4, even when the dotenv integration is disabled ([#3384](https://github.com/cachix/devenv/issues/3384)).
 - Fixed nested input overrides in `devenv.yaml` being silently ignored below the first level ([#3378](https://github.com/cachix/devenv/issues/3378)).
 - Fixed terminal replies arriving out of order in `devenv shell`, which could break color detection in commands such as `gh`.
 - On macOS, `devenv shell` rescans watched files after FSEvents drops notifications without restarting the event stream ([#3403](https://github.com/cachix/devenv/issues/3403)).
