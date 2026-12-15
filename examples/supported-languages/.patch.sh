@@ -19,6 +19,9 @@ in
   languages.swift.enable = lib.mkForce pkgs.stdenv.hostPlatform.isDarwin;
   # lobster is marked broken on macOS
   languages.lobster.enable = lib.mkForce (!pkgs.stdenv.hostPlatform.isDarwin);
+  # Verible's Bazel build fails in the nested Nix sandbox on macOS.
+  # https://github.com/NixOS/nixpkgs/pull/599663
+  languages.verilog.lsp.enable = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin false;
   # These Pkl releases lock the Kotlin DSL plugin bundled with Gradle 9.8.
   languages.pkl.package = lib.mkIf (
     needsOlderGradle && pkgs.pkl.version == "0.32.1"

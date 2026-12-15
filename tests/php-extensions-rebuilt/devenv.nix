@@ -16,8 +16,8 @@ in
 {
   languages.php = {
     enable = true;
-    # Not enabled by default, so it comes from languages.php.extensions.
-    extensions = [ "shmop" ];
+    # Use an optional extension. The shmop build tests leak shared memory on macOS.
+    extensions = [ "bz2" ];
   };
 
   env.REBUILT_PHP = lib.getExe rebuilt;

@@ -2951,6 +2951,18 @@ impl Devenv {
         .in_activity(&phase4)
         .await?;
 
+        // A self-daemonizing manager would leave our process scope and lose
+        // its secret files. Treat configured detachment like `up -d`, but
+        // leave `devenv test` in charge of its own lease and shutdown.
+        if !manager_descriptor.is_native() && options.mode == ClientRunMode::Follow {
+            let detach = self.backend.eval_devenv(&["processManagerDetach"]).await?;
+            if serde_json::from_str::<bool>(&detach).into_diagnostic()? {
+                options.mode = ClientRunMode::ReturnAfterStart;
+                options.daemon = true;
+                options.log_to_file = true;
+            }
+        }
+
         if options.mode == ClientRunMode::ReturnAfterStart {
             manager_descriptor.require(processes::ManagerOperation::BackgroundStart)?;
         }
@@ -3293,7 +3305,17 @@ impl Devenv {
                 log_to_file: options.log_to_file,
                 env: envs,
             };
-            manager.start_background(start_request).await?;
+            manager
+                .start_background_with(start_request, |scope| {
+                    // `devenv test` still needs the files after a short-lived manager exits.
+                    if !options.daemon {
+                        return Ok(());
+                    }
+                    self.secret_files.handoff_to_scope(scope).wrap_err(
+                        "Failed to hand off SecretSpec files to the detached process manager",
+                    )
+                })
+                .await?;
             Ok(ProcessStartOutcome::Completed)
         } else {
             let command = manager.prepare_follow_command(&processes, &envs).await?;
