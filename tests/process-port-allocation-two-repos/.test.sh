@@ -249,6 +249,7 @@ wait_until 15 tcp_is_ready "$repo1_process_port" || { cat repo1/up.log; exit 1; 
     exit 1
   fi
   grep -F "Port $base_port is already in use" strict.log || { cat strict.log; exit 1; }
+  grep -F "disable strict port mode" strict.log || { cat strict.log; exit 1; }
   test ! -f allocated-port
   rm devenv.local.yaml
 )

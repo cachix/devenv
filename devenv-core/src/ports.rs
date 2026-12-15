@@ -273,7 +273,7 @@ impl PortAllocator {
             if allocated_ports.contains(&base) {
                 return Err(format!(
                     "Port {} is already in use by another process in this devenv session. \
-                     Use --strict-ports=false to auto-allocate an available port.",
+                     Free the port or disable strict port mode to allow automatic allocation.",
                     base
                 ));
             }
@@ -295,7 +295,7 @@ impl PortAllocator {
                     let process_info = get_process_using_port(base);
                     return Err(format!(
                         "Port {} is already in use{}. \
-                         Use --strict-ports=false to auto-allocate an available port.",
+                         Free the port or disable strict port mode to allow automatic allocation.",
                         base, process_info
                     ));
                 }
@@ -424,7 +424,7 @@ impl PortAllocator {
                     let info = get_process_using_port(port);
                     return Err(format!(
                         "Port {} is already in use{}. \
-                         Use --strict-ports=false to auto-allocate an available port.",
+                         Free the port or disable strict port mode to allow automatic allocation.",
                         port, info
                     ));
                 }
@@ -990,7 +990,7 @@ mod tests {
             .allocate_exact("server", "http", port)
             .unwrap_err();
         assert!(err.contains("already in use"));
-        assert!(err.contains("--strict-ports=false"));
+        assert!(err.contains("disable strict port mode"));
 
         drop(external);
     }
