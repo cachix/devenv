@@ -2672,10 +2672,19 @@ impl Devenv {
         if !result.status.success() {
             message(ActivityLevel::Error, "Tests failed :(");
             bail!("Tests failed");
-        } else {
-            message(ActivityLevel::Info, "Tests passed :)");
-            Ok(())
         }
+
+        // A process can fail after startup while the test script succeeds.
+        // stop_all preserves terminal failures, including exhausted retries.
+        if let Some(server) = self.native_api_server.get() {
+            let status = server.manager().tasks().get_completion_status().await;
+            if status.has_failures() {
+                bail!("A process failed during devenv test");
+            }
+        }
+
+        message(ActivityLevel::Info, "Tests passed :)");
+        Ok(())
     }
 
     pub async fn metadata(&self) -> Result<crate::metadata::Metadata> {
