@@ -601,6 +601,11 @@ impl SupervisorRuntime {
                 return Continuation::Exit;
             }
         };
+        // Scope cleanup can outlive a short test. Make the outcome observable
+        // now, without publishing a terminal phase before cleanup completes.
+        self.status_tx.send_modify(|status| {
+            status.unresolved_failure = exit_status == ExitStatus::Failure;
+        });
         self.activity
             .exited(matches!(exit_status, ExitStatus::Success));
 

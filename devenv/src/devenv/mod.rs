@@ -2662,6 +2662,16 @@ impl Devenv {
             .await;
 
         // ── Phase 6: Stopping processes ─────────────────────────────
+        let unresolved_failure = match self.native_api_server.get() {
+            Some(server) => {
+                server
+                    .manager()
+                    .tasks()
+                    .has_unresolved_process_failure()
+                    .await
+            }
+            None => false,
+        };
         if has_processes {
             self.down().await?;
         }
@@ -2672,10 +2682,19 @@ impl Devenv {
         if !result.status.success() {
             message(ActivityLevel::Error, "Tests failed :(");
             bail!("Tests failed");
-        } else {
-            message(ActivityLevel::Info, "Tests passed :)");
-            Ok(())
         }
+
+        // A process can fail after startup while the test script succeeds.
+        // stop_all preserves terminal failures, including exhausted retries.
+        if let Some(server) = self.native_api_server.get() {
+            let status = server.manager().tasks().get_completion_status().await;
+            if unresolved_failure || status.has_failures() {
+                bail!("A process failed during devenv test");
+            }
+        }
+
+        message(ActivityLevel::Info, "Tests passed :)");
+        Ok(())
     }
 
     pub async fn metadata(&self) -> Result<crate::metadata::Metadata> {
