@@ -1099,6 +1099,23 @@ impl Tasks {
             .collect()
     }
 
+    /// Ports of process tasks selected by the scheduler for this run.
+    pub async fn scheduled_process_ports(&self) -> Vec<(String, String, u16)> {
+        let mut ports = Vec::new();
+        for &index in &self.tasks_order {
+            let state = self.graph[index].read().await;
+            if state.task.r#type == TaskType::Process
+                && let Some(process) = &state.task.process
+            {
+                let name = crate::types::process_name(&state.task.name);
+                for (port, &value) in &process.ports {
+                    ports.push((name.to_owned(), port.clone(), value));
+                }
+            }
+        }
+        ports
+    }
+
     /// Find cold-start dependencies that cannot progress without manually
     /// starting a process disabled by `start.enable = false`. A noninteractive
     /// caller such as `devenv test` cannot perform that action.
@@ -5661,6 +5678,34 @@ mod schedule_tests {
         );
 
         tasks.process_runner().stop_all().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn scheduled_process_ports_follow_transitive_dependencies() {
+        let service = |name| TaskConfig {
+            process: Some(ProcessConfig {
+                ports: HashMap::from([("http".to_string(), 8080)]),
+                ..Default::default()
+            }),
+            ..process_task(name, vec![])
+        };
+        let (tasks, _tmp) = build_test_tasks_with_run_mode(
+            vec![
+                service("devenv:processes:web"),
+                service("devenv:processes:unused"),
+                oneshot_task("app:prepare", vec!["devenv:processes:web"]),
+                oneshot_task("app:check", vec!["app:prepare"]),
+            ],
+            vec!["app:check".to_string()],
+            RunMode::Before,
+            false,
+        )
+        .await;
+
+        assert_eq!(
+            tasks.scheduled_process_ports().await,
+            vec![("web".to_string(), "http".to_string(), 8080)]
+        );
     }
 
     #[tokio::test]

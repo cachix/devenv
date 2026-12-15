@@ -2265,7 +2265,15 @@ impl Devenv {
         verbosity: VerbosityLevel,
         strict_ports: bool,
     ) -> Result<String> {
-        self.prepare_process_ports(strict_ports).await;
+        // Strict ports never move. Evaluate with the base ports and any live
+        // manager assignments, then check only the processes we will start.
+        // Automatic allocation must happen during evaluation so the shell
+        // and task commands see the chosen ports.
+        if strict_ports {
+            self.load_running_ports(true).await;
+        } else {
+            self.prepare_process_ports(false).await;
+        }
         self.setup_cachix().await?;
         if roots.is_empty() {
             bail!("No tasks specified.");
@@ -2309,6 +2317,16 @@ impl Devenv {
             builder = builder.with_process_owner(owner);
         }
         let tasks = builder.build().await?;
+
+        if strict_ports {
+            self.port_allocator.set_strict(true);
+            self.port_allocator.set_enabled(true);
+            for (process, name, port) in tasks.scheduled_process_ports().await {
+                self.port_allocator
+                    .allocate(&process, &name, port)
+                    .map_err(|error| miette!("{error}"))?;
+            }
+        }
 
         // Release the listeners before task dependencies bind their assigned ports.
         drop(self.port_allocator.take_reservations());
