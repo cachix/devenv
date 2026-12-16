@@ -4,16 +4,19 @@
     g g { fill: #FBFBFB; }
   }
 </style>
+<defs>
+  <path id="devenv-block" d="M7 0C10.07 0 11.77 0 12.89 1.11 14 2.23 14 3.93 14 7C14 10.07 14 11.77 12.89 12.89 11.77 14 10.07 14 7 14C3.93 14 2.23 14 1.11 12.89 0 11.77 0 10.07 0 7C0 3.93 0 2.23 1.11 1.11 2.23 0 3.93 0 7 0Z"/>
+</defs>
 <g fill="#425C82">
-  <rect x="32" y="0" width="14" height="14" rx="2.5"/>
-  <rect x="32" y="16" width="14" height="14" rx="2.5"/>
-  <rect x="48" y="16" width="14" height="14" rx="2.5"/>
-  <rect x="48" y="32" width="14" height="14" rx="2.5"/>
+  <use href="#devenv-block" x="32" y="0"/>
+  <use href="#devenv-block" x="32" y="16"/>
+  <use href="#devenv-block" x="48" y="16"/>
+  <use href="#devenv-block" x="48" y="32"/>
   <g fill="#101010">
-    <rect x="16" y="16" width="14" height="14" rx="2.5"/>
-    <rect x="0" y="32" width="14" height="14" rx="2.5"/>
-    <rect x="16" y="32" width="14" height="14" rx="2.5"/>
-    <rect x="32" y="32" width="14" height="14" rx="2.5"/>
+    <use href="#devenv-block" x="16" y="16"/>
+    <use href="#devenv-block" x="0" y="32"/>
+    <use href="#devenv-block" x="16" y="32"/>
+    <use href="#devenv-block" x="32" y="32"/>
   </g>
 </g>
 </svg>

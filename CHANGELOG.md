@@ -4,7 +4,7 @@
 
 ### Improvements
 
-- Refreshed the devenv logo with rounded corners and slightly wider gaps between blocks.
+- Updated the devenv logo with squircle-shaped blocks and slightly wider gaps.
 - Updated the bundled SecretSpec CLI and library to 0.22.0.
 - Made cache directory traversal more resilient when directories are renamed during a scan.
 - Machines now accept existing NixOS, nix-darwin, and Home Manager configurations from flake inputs.

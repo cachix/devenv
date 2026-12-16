@@ -1,10 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="123" height="20" role="img" aria-label="built with devenv"><title>built with <tspan font-weight="bold">devenv</tspan></title><filter id="blur"><feGaussianBlur stdDeviation="16"/></filter><linearGradient id="s" x2="0" y2="100%"><stop offset="0" stop-color="#bbb" stop-opacity=".1"/><stop offset="1" stop-opacity=".1"/></linearGradient><clipPath id="r"><rect width="123" height="20" rx="3"/></clipPath><g clip-path="url(#r)"><rect width="0" height="20" fill="#555"/><rect x="0" width="123" height="20" fill="#425c82"/><rect width="123" height="20" fill="url(#s)"/></g><g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" text-rendering="geometricPrecision" font-size="110"><g transform="translate(5 5) scale(.22)" fill="#fff">
-    <rect x="32" y="0" width="14" height="14" rx="2.5"/>
-    <rect x="32" y="16" width="14" height="14" rx="2.5"/>
-    <rect x="48" y="16" width="14" height="14" rx="2.5"/>
-    <rect x="48" y="32" width="14" height="14" rx="2.5"/>
-    <rect x="16" y="16" width="14" height="14" rx="2.5"/>
-    <rect x="0" y="32" width="14" height="14" rx="2.5"/>
-    <rect x="16" y="32" width="14" height="14" rx="2.5"/>
-    <rect x="32" y="32" width="14" height="14" rx="2.5"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="123" height="20" role="img" aria-label="built with devenv"><title>built with <tspan font-weight="bold">devenv</tspan></title><filter id="blur"><feGaussianBlur stdDeviation="16"/></filter><linearGradient id="s" x2="0" y2="100%"><stop offset="0" stop-color="#bbb" stop-opacity=".1"/><stop offset="1" stop-opacity=".1"/></linearGradient><clipPath id="r"><rect width="123" height="20" rx="3"/></clipPath><g clip-path="url(#r)"><rect width="0" height="20" fill="#555"/><rect x="0" width="123" height="20" fill="#425c82"/><rect width="123" height="20" fill="url(#s)"/></g><g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" text-rendering="geometricPrecision" font-size="110"><defs>
+  <path id="devenv-block" d="M7 0C10.07 0 11.77 0 12.89 1.11 14 2.23 14 3.93 14 7C14 10.07 14 11.77 12.89 12.89 11.77 14 10.07 14 7 14C3.93 14 2.23 14 1.11 12.89 0 11.77 0 10.07 0 7C0 3.93 0 2.23 1.11 1.11 2.23 0 3.93 0 7 0Z"/>
+</defs>
+<g transform="translate(5 5) scale(.22)" fill="#fff">
+    <use href="#devenv-block" x="32" y="0"/>
+    <use href="#devenv-block" x="32" y="16"/>
+    <use href="#devenv-block" x="48" y="16"/>
+    <use href="#devenv-block" x="48" y="32"/>
+    <use href="#devenv-block" x="16" y="16"/>
+    <use href="#devenv-block" x="0" y="32"/>
+    <use href="#devenv-block" x="16" y="32"/>
+    <use href="#devenv-block" x="32" y="32"/>
 </g><g transform="scale(.1)"><g aria-hidden="true" fill="#010101"><text x="705" y="150" fill-opacity=".8" filter="url(#blur)" textLength="950">built with <tspan font-weight="bold">devenv</tspan></text><text x="705" y="150" fill-opacity=".3" textLength="950">built with <tspan font-weight="bold">devenv</tspan></text></g><text x="705" y="140" textLength="950">built with <tspan font-weight="bold">devenv</tspan></text></g></g></svg>
