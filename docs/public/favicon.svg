@@ -1,7 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="-1 -9 64 64" role="img" aria-label="devenv">
 <style>
   @media (prefers-color-scheme: dark) {
-    g { fill: #92A7C4; }
     g g { fill: #FBFBFB; }
   }
 </style>
