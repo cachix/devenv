@@ -2826,6 +2826,7 @@ dependencies = [
  "num_enum",
  "pathdiff",
  "regex",
+ "rustix 1.1.4",
  "schemars 1.2.1",
  "schematic",
  "semver",
