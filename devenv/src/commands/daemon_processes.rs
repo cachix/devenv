@@ -4,9 +4,8 @@
 //! Invoked by `devenv up -d` via re-exec to avoid fork-safety issues in
 //! multithreaded programs. The parent serializes the task config to a JSON
 //! file and spawns it in a separate process group. The daemon waits for the
-//! launcher to transfer any secret files before starting its tasks.
+//! launcher to transfer secret files and reserved sockets before starting its tasks.
 
-use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -22,10 +21,10 @@ pub fn run(config_file: &Path) -> Result<()> {
     let _ = std::fs::remove_file(config_file);
 
     // EOF means the launcher exited before authorizing startup.
-    std::io::stdin()
-        .read_exact(&mut [0])
-        .into_diagnostic()
-        .wrap_err("Launcher exited before authorizing daemon startup")?;
+    let reservations =
+        devenv_core::ports::PortReservations::receive_from_launcher(std::io::stdin())
+            .into_diagnostic()
+            .wrap_err("Launcher exited before authorizing daemon startup")?;
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -36,16 +35,16 @@ pub fn run(config_file: &Path) -> Result<()> {
         let shutdown = Shutdown::new();
         shutdown.install_signals().await;
 
-        let tasks_runner = Arc::new(
-            tasks::Tasks::builder(
-                config,
-                devenv_core::VerbosityLevel::Normal,
-                shutdown.clone(),
-            )
-            .build()
-            .await
-            .map_err(|e| miette::miette!("Failed to build task runner: {}", e))?,
-        );
+        let mut tasks_runner = tasks::Tasks::builder(
+            config,
+            devenv_core::VerbosityLevel::Normal,
+            shutdown.clone(),
+        )
+        .build()
+        .await
+        .map_err(|e| miette::miette!("Failed to build task runner: {}", e))?;
+        tasks_runner.set_port_reservations(reservations);
+        let tasks_runner = Arc::new(tasks_runner);
 
         let phase = devenv_activity::start!(
             devenv_activity::Activity::operation("Running processes").parent(None)
