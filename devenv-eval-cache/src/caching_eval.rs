@@ -34,6 +34,9 @@ use crate::resource_manager::{EvalResourceRegistry, EvalResourceSpec};
 use devenv_activity::Activity;
 use devenv_core::nix_log_bridge::NixLogBridge;
 
+/// Stands for the project root in stored rows when the cache is relocatable.
+pub const ROOT_TOKEN: &str = "/@devenv-root@";
+
 /// Result of a cache lookup.
 #[derive(Debug)]
 pub struct CachedEvalResult {
@@ -95,6 +98,41 @@ impl CachingEvalService {
         Self { pool, config }
     }
 
+    // With a relocatable root, store paths under the root as tokens.
+    fn tokenize_path(&self, p: &std::path::Path) -> PathBuf {
+        if let Some(root) = &self.config.relocatable_root
+            && let Ok(rel) = p.strip_prefix(root)
+        {
+            return std::path::Path::new(ROOT_TOKEN).join(rel);
+        }
+        p.to_path_buf()
+    }
+
+    fn detokenize_path(&self, p: &std::path::Path) -> PathBuf {
+        if let Some(root) = &self.config.relocatable_root
+            && let Ok(rel) = p.strip_prefix(ROOT_TOKEN)
+        {
+            return root.join(rel);
+        }
+        p.to_path_buf()
+    }
+
+    /// The shell result is rewritten by the backend's relocation step, so
+    /// only other attributes get a plain root substitution.
+    fn json_roundtrip(&self, key: &EvalCacheKey, json: &str, to_token: bool) -> String {
+        match &self.config.relocatable_root {
+            Some(root) if key.attr_name != "shell" => {
+                let r = root.to_string_lossy();
+                if to_token {
+                    json.replace(&*r, ROOT_TOKEN)
+                } else {
+                    json.replace(ROOT_TOKEN, &r)
+                }
+            }
+            _ => json.to_owned(),
+        }
+    }
+
     /// Get the database pool reference.
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
@@ -121,7 +159,10 @@ impl CachingEvalService {
         };
 
         // Load file and env inputs
-        let file_rows = db::get_files_by_eval_id(&self.pool, eval_row.id).await?;
+        let mut file_rows = db::get_files_by_eval_id(&self.pool, eval_row.id).await?;
+        for r in &mut file_rows {
+            r.path = self.detokenize_path(&r.path);
+        }
         let env_rows = db::get_envs_by_eval_id(&self.pool, eval_row.id).await?;
 
         // Validate inputs
@@ -147,7 +188,7 @@ impl CachingEvalService {
         );
 
         Ok(Some(CachedEvalResult {
-            json_output: eval_row.json_output,
+            json_output: self.json_roundtrip(key, &eval_row.json_output, false),
             eval_id: eval_row.id,
             inputs: file_rows
                 .into_iter()
@@ -168,6 +209,17 @@ impl CachingEvalService {
         inputs: Vec<Input>,
     ) -> Result<i64, CacheError> {
         let input_hash = Input::compute_input_hash(&inputs);
+        let inputs: Vec<Input> = inputs
+            .into_iter()
+            .map(|i| match i {
+                Input::File(mut d) => {
+                    d.path = self.tokenize_path(&d.path);
+                    Input::File(d)
+                }
+                other => other,
+            })
+            .collect();
+        let json_output = &self.json_roundtrip(key, json_output, true);
 
         let (eval_id, _, _) = db::insert_eval_with_inputs(
             &self.pool,
@@ -230,7 +282,7 @@ impl CachingEvalService {
         Ok(file_rows
             .into_iter()
             .filter(|r| !r.is_directory)
-            .map(|r| r.path)
+            .map(|r| self.detokenize_path(&r.path))
             .collect())
     }
 

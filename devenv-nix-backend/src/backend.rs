@@ -324,10 +324,17 @@ impl NixCBackend {
         if self.caching_eval_state.get().is_some() {
             return;
         }
-        let cache_key_args = eval_cache_key_args(
+        let mut cache_key_args = eval_cache_key_args(
             self.bootstrap_args.as_str(),
             &self.primops.cache_key_fragment(),
         );
+        if crate::relocate::enabled() {
+            cache_key_args = crate::relocate::normalize_key_args(
+                &cache_key_args,
+                &self.paths.root,
+                &self.paths.runtime,
+            );
+        }
 
         let cached_eval = if let Some(pool_cell) = &self.eval_cache_pool {
             if let Some(pool) = pool_cell.get() {
@@ -351,6 +358,7 @@ impl NixCBackend {
                         ]
                     },
                     excluded_path_exceptions: vec![self.paths.dotfile.join("state")],
+                    relocatable_root: crate::relocate::enabled().then(|| self.paths.root.clone()),
                 };
                 let service = CachingEvalService::with_config(pool.clone(), config.clone());
                 let invalidation_flag = self.devenv_value_invalidated.clone();
@@ -383,6 +391,15 @@ impl NixCBackend {
     }
 
     pub fn cache_key(&self, attr_name: &str) -> EvalCacheKey {
+        if crate::relocate::enabled() && !attr_name.ends_with(":build") {
+            let args = eval_cache_key_args(
+                self.bootstrap_args.as_str(),
+                &self.primops.cache_key_fragment(),
+            );
+            let args =
+                crate::relocate::normalize_key_args(&args, &self.paths.root, &self.paths.runtime);
+            return EvalCacheKey::from_nix_args_str(&args, attr_name);
+        }
         cache_key_for(&self.bootstrap_args, &self.primops, attr_name)
     }
 
@@ -708,6 +725,7 @@ impl NixCBackend {
             drv_path,
             out_path,
             env_path,
+            relocation: Default::default(),
         })
     }
 
@@ -896,13 +914,44 @@ impl NixCBackend {
         };
         cache_span.record("devenv.outcome", cache_outcome);
 
+        // A hit from another project root is only usable after its
+        // root-bearing store paths are rewritten for this root.
+        let mut rewriter: Option<crate::relocate::Rewriter> = None;
+        let cached_paths = match cached_paths {
+            Some(paths) if crate::relocate::enabled() => {
+                match paths
+                    .relocation
+                    .prepare(&self.paths, paths.env_path.is_some())
+                {
+                    Ok(rw) => {
+                        rewriter = rw;
+                        Some(paths)
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "Cannot relocate cached shell, re-evaluating");
+                        None
+                    }
+                }
+            }
+            other => other,
+        };
+
         let (drv_path_str, out_path_str, env_path, cache_hit) = if let Some(paths) = cached_paths {
             (paths.drv_path, paths.out_path, paths.env_path, true)
         } else {
             let result = caching_state
                 .cached_eval()
                 .eval_typed::<CachedShellPaths, _, _, _>(&cache_key, activity, || async {
-                    self.build_shell_uncached(activity)
+                    let mut paths = self.build_shell_uncached(activity)?;
+                    if crate::relocate::enabled() {
+                        paths.relocation =
+                            crate::relocate::Relocation::record(&paths.drv_path, &self.paths)
+                                .into_diagnostic()
+                                .wrap_err(
+                                    "Failed to find store paths that hold the project root",
+                                )?;
+                    }
+                    Ok(paths)
                 })
                 .await;
 
@@ -981,6 +1030,10 @@ impl NixCBackend {
                     let env_json = std::fs::read_to_string(env_path)
                         .into_diagnostic()
                         .wrap_err("Failed to read cached env JSON")?;
+                    let env_json = match &rewriter {
+                        Some(rw) => rw.apply(&env_json),
+                        None => env_json,
+                    };
                     let rust_env = RustBuildEnvironment::from_json(&env_json)
                         .into_diagnostic()
                         .wrap_err("Failed to parse cached env JSON")?;
@@ -1478,6 +1531,9 @@ struct CachedShellPaths {
     out_path: String,
     #[serde(default)]
     env_path: Option<String>,
+    /// Set when `DEVENV_RELOCATABLE_EVAL_CACHE=1`.
+    #[serde(default)]
+    relocation: crate::relocate::Relocation,
 }
 
 fn build_eval_state(

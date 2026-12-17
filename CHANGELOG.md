@@ -4,6 +4,7 @@
 
 ### Improvements
 
+- Added experimental `DEVENV_RELOCATABLE_EVAL_CACHE=1`. The shell eval cache then hits when the same project is checked out at a different path, such as a CI checkout in a new directory for each job. On a hit at a new path, devenv copies only the store paths that hold the project root into `.devenv/relocated/` and rewrites them, instead of evaluating again.
 - Updated the bundled SecretSpec CLI and library to 0.22.0.
 - Made cache directory traversal more resilient when directories are renamed during a scan.
 - Machines now accept existing NixOS, nix-darwin, and Home Manager configurations from flake inputs.
