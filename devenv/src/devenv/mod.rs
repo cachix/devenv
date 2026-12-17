@@ -2331,7 +2331,7 @@ impl Devenv {
             }
         }
         tasks.set_environment(self.capture_shell_environment().await?);
-        drop(reservations);
+        tasks.set_port_reservations(reservations.take_reservations());
 
         // Stop processes started as task dependencies. Without this they are
         // orphaned: devenv spawns every process into its own session, so they
@@ -2887,11 +2887,6 @@ impl Devenv {
         preloaded_tasks: Option<Vec<tasks::TaskConfig>>,
         ownership: &mut ProcessStartOwnership,
     ) -> Result<ProcessStartOutcome> {
-        // Release port reservations so processes can bind their allocated ports.
-        // The port allocator holds TcpListeners during Nix evaluation to prevent
-        // race conditions; dropping them here makes the ports available.
-        drop(self.port_allocator.take_reservations());
-
         let phase4 = devenv_activity::start!(Activity::operation("Running processes").parent(None));
         let manager_descriptor = async {
             let implementation_json = self
@@ -3039,6 +3034,10 @@ impl Devenv {
                 ProcessStartOwnership::Detached
             };
 
+            if manager_running {
+                // Attaching hands launch decisions to the existing manager.
+                drop(self.port_allocator.take_reservations());
+            }
             if options.daemon {
                 // Spawn a separate daemon process via re-exec to avoid
                 // fork-safety issues in this multithreaded process.
@@ -3125,6 +3124,7 @@ impl Devenv {
                     .wrap_err("Failed to connect capability broker")?;
             }
 
+            tasks_runner.set_port_reservations(self.port_allocator.take_reservations());
             let tasks_runner = Arc::new(tasks_runner);
 
             // The persistent manager owns the task execution scope. That scope
@@ -3305,6 +3305,8 @@ impl Devenv {
             warn!(error = %e, "failed to pre-initialize task cache");
         }
 
+        // External managers handle their own per-process startup.
+        drop(self.port_allocator.take_reservations());
         if options.mode == ClientRunMode::ReturnAfterStart {
             let start_request = processes::BackgroundStartRequest {
                 processes,
@@ -3370,7 +3372,7 @@ impl Devenv {
     ///
     /// Instead of fork (which is unsafe in multithreaded programs), this
     /// re-execs the current binary with a hidden `daemon-processes` subcommand.
-    /// The daemon waits for a byte on its launch pipe before starting tasks.
+    /// The launch socket transfers port reservations before authorizing startup.
     /// The caller holds the startup lock until the daemon publishes its PID.
     async fn spawn_daemon_processes(
         &self,
@@ -3442,11 +3444,12 @@ impl Devenv {
         let log_file = std::fs::File::create(&log_file_path)
             .map_err(|e| miette!("Failed to create daemon log: {}", e))?;
 
+        let (launch, daemon) = std::os::unix::net::UnixStream::pair().into_diagnostic()?;
         let mut cmd = std::process::Command::new(&devenv_exe);
         cmd.arg("daemon-processes")
             .arg(&config_file)
             .current_dir(&self.devenv_root)
-            .stdin(std::process::Stdio::piped())
+            .stdin(std::os::fd::OwnedFd::from(daemon))
             .stdout(std::process::Stdio::null())
             .stderr(log_file);
 
@@ -3462,22 +3465,22 @@ impl Devenv {
         let mut child = cmd
             .spawn()
             .map_err(|e| miette!("Failed to spawn daemon: {}", e))?;
-        let mut launch = child
-            .stdin
-            .take()
-            .ok_or_else(|| miette!("Missing daemon launch pipe"))?;
+        // Close the parent copy of the receiving endpoint so daemon exit
+        // interrupts the sender even for a large set of reservations.
+        drop(cmd);
         let started = self
             .secret_files
             .handoff_to(Some(child.id()))
             .and_then(|()| {
-                launch
-                    .write_all(&[1])
+                self.port_allocator
+                    .take_reservations()
+                    .send_to_daemon(&launch)
                     .into_diagnostic()
                     .wrap_err("Failed to authorize daemon startup")
             });
         drop(launch);
         if let Err(error) = started {
-            // Closing the pipe aborts startup before the daemon schedules tasks.
+            // Closing the socket aborts startup before the daemon schedules tasks.
             let _ = child.wait();
             return Err(error);
         }

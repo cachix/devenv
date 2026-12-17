@@ -8,6 +8,7 @@ use crate::types::{
     TaskCompleted, TaskFailure, TaskStatus, TaskType, TasksStatus, VerbosityLevel,
 };
 use devenv_activity::{Activity, ActivityInstrument, TaskInfo, emit_task_hierarchy, next_id};
+use devenv_core::ports::PortReservations;
 use devenv_processes::{
     ExitStatus, ProcessConfig, ProcessPhase, ProcessRunner, StartOutcome, SupervisionMode,
 };
@@ -153,6 +154,7 @@ impl TasksBuilder {
             cache,
             shutdown: self.shutdown,
             process_runner,
+            port_reservations: Mutex::default(),
             env: self.config.env,
             bash: self.config.bash,
             refresh_task_cache: self.refresh_task_cache,
@@ -205,6 +207,7 @@ pub struct Tasks {
     pub(crate) shutdown: Arc<tokio_shutdown::Shutdown>,
     /// Low-level runner for long-lived process tasks.
     pub(crate) process_runner: Arc<ProcessRunner>,
+    port_reservations: Mutex<PortReservations>,
     /// Environment variables to pass to processes
     pub(crate) env: HashMap<String, String>,
     /// Path to the bash binary to use for probe commands
@@ -1099,6 +1102,11 @@ impl Tasks {
             .collect()
     }
 
+    /// Transfer the startup sockets before sharing this runner with the manager.
+    pub fn set_port_reservations(&mut self, ports: PortReservations) {
+        *self.port_reservations.get_mut() = ports;
+    }
+
     /// Supply the shell environment after scheduling has resolved process ports.
     pub fn set_environment(&mut self, env: HashMap<String, String>) {
         self.env = env;
@@ -1687,6 +1695,7 @@ impl Tasks {
         } else {
             self.tasks_order.clone()
         };
+        let mut reservations = std::mem::take(&mut *self.port_reservations.lock().await);
         for index in process_indices {
             if self.shutdown.is_cancelled() {
                 break;
@@ -1714,8 +1723,17 @@ impl Tasks {
                         {
                             config.start.enable = true;
                         }
+                        let ports = if config.start.enable {
+                            reservations.take_for(config.ports.values().copied())
+                        } else {
+                            PortReservations::default()
+                        };
                         self.process_runner
-                            .register_waiting(config.clone(), Some(orchestration_activity.id()))
+                            .register_waiting_with_ports(
+                                config.clone(),
+                                Some(orchestration_activity.id()),
+                                ports,
+                            )
                             .await;
                         process_configs.insert(index, config);
                     } else {
@@ -1749,6 +1767,9 @@ impl Tasks {
                 }
             }
         }
+
+        // Return any unused ports before running prerequisites.
+        drop(reservations);
 
         // Process registration creates the actual TUI activities. Use those
         // IDs as dependency parents rather than the unused process-task IDs.
