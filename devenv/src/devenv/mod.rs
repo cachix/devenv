@@ -2265,71 +2265,73 @@ impl Devenv {
         verbosity: VerbosityLevel,
         strict_ports: bool,
     ) -> Result<String> {
-        // Strict ports never move. Evaluate with the base ports and any live
-        // manager assignments, then check only the processes we will start.
-        // Automatic allocation must happen during evaluation so the shell
-        // and task commands see the chosen ports.
-        if strict_ports {
-            self.load_running_ports(true).await;
-        } else {
-            self.prepare_process_ports(false).await;
-        }
-        self.setup_cachix().await?;
         if roots.is_empty() {
             bail!("No tasks specified.");
         }
-
-        // Capture the shell environment to ensure tasks run with proper devenv setup
-        let envs = self.capture_shell_environment().await?;
-
-        let mut tasks = self.load_tasks().await?;
-
-        // If --show-output flag is present, enable output for all tasks
-        if show_output {
-            for task in &mut tasks {
-                task.show_output = true;
-            }
-        }
-
-        // Parse and merge CLI inputs into root task configs
         let cli_input = parse_cli_task_inputs(&cli_inputs, input_json.as_deref())?;
-        if !cli_input.is_empty() {
+
+        // Nix serializes every process into tasks.json, even for an unrelated
+        // task. Leave allocation disabled so only the scheduler can claim ports.
+        self.load_running_ports(true).await;
+        self.setup_cachix().await?;
+        let owner = self.task_run_process_owner().await?;
+        let schedule = async || -> Result<Tasks> {
+            let mut tasks = self.load_tasks().await?;
             for task in &mut tasks {
-                if roots
-                    .iter()
-                    .any(|root| task.name == *root || task.name.starts_with(&format!("{root}:")))
+                task.show_output |= show_output;
+                if !cli_input.is_empty()
+                    && roots.iter().any(|root| {
+                        task.name == *root || task.name.starts_with(&format!("{root}:"))
+                    })
                 {
                     merge_task_input(task, &cli_input)?;
                 }
             }
+
+            let config = self
+                .make_task_config(roots.clone(), tasks, run_mode, HashMap::new())
+                .await?;
+            debug!(
+                event = devenv_activity::SerdeValuable(&config).as_tracing_value(),
+                "Loaded task config"
+            );
+            let mut builder = Tasks::builder(config, verbosity, Arc::clone(&self.shutdown))
+                .with_refresh_task_cache(self.options.cache_settings.refresh_task_cache);
+            if let Some(owner) = &owner {
+                builder = builder.with_process_owner(Arc::clone(owner));
+            }
+            Ok(builder.build().await?)
+        };
+
+        let mut tasks = schedule().await?;
+        // Keep reservations separate from the evaluator. It must only read
+        // fixed assignments, never allocate for processes outside the schedule.
+        let reservations = PortAllocator::new();
+        reservations.set_enabled(true);
+        reservations.set_strict(strict_ports);
+        let mut ports = tasks.scheduled_process_ports().await;
+        let mut changed = false;
+        for (process, name, port) in &mut ports {
+            let allocated = reservations
+                .allocate(process, name, *port)
+                .map_err(|error| miette!("{error}"))?;
+            changed |= allocated != *port;
+            *port = allocated;
         }
-
-        let config = self.make_task_config(roots, tasks, run_mode, envs).await?;
-
-        debug!(
-            event = devenv_activity::SerdeValuable(&config).as_tracing_value(),
-            "Loaded task config"
-        );
-
-        let mut builder = Tasks::builder(config, verbosity, Arc::clone(&self.shutdown))
-            .with_refresh_task_cache(self.options.cache_settings.refresh_task_cache);
-        if let Some(owner) = self.task_run_process_owner().await? {
-            builder = builder.with_process_owner(owner);
-        }
-        let tasks = builder.build().await?;
-
-        if strict_ports {
-            self.port_allocator.set_strict(true);
-            self.port_allocator.set_enabled(true);
-            for (process, name, port) in tasks.scheduled_process_ports().await {
-                self.port_allocator
-                    .allocate(&process, &name, port)
-                    .map_err(|error| miette!("{error}"))?;
+        if changed {
+            // Commands, probes and the shell can embed the port. Only a moved
+            // port requires another evaluation, keyed by these assignments.
+            self.port_allocator.seed(&ports);
+            self.require_cnix()?.invalidate_eval_state()?;
+            tasks = schedule().await?;
+            if tasks.scheduled_process_ports().await != ports {
+                bail!(
+                    "Task dependencies changed during port allocation. Keep process selection independent of allocated port values."
+                );
             }
         }
-
-        // Release the listeners before task dependencies bind their assigned ports.
-        drop(self.port_allocator.take_reservations());
+        tasks.set_environment(self.capture_shell_environment().await?);
+        drop(reservations);
 
         // Stop processes started as task dependencies. Without this they are
         // orphaned: devenv spawns every process into its own session, so they

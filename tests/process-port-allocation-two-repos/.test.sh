@@ -95,7 +95,10 @@ in
   imports = [ ./extra.nix ];
   env.ALLOCATED_PORT = toString allocatedPort;
 
-  tasks."test:unrelated".exec = "touch unrelated-ran";
+  tasks."test:unrelated".exec = ''
+    ${lib.getExe pkgs.python3} -c 'import socket, sys; socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=2).close()' "$ALLOCATED_PORT"
+    echo "$ALLOCATED_PORT" > unrelated-port
+  '';
   tasks."test:port" = {
     wantedBy = [ ];
     after = [ "devenv:processes:web" ];
@@ -244,10 +247,35 @@ wait_until 15 tcp_is_ready "$repo1_process_port" || { cat repo1/up.log; exit 1; 
   wait_until 15 tcp_is_gone "$(cat task-port)"
 
   rm -f allocated-port task-port
-  echo 'strict_ports: true' > devenv.local.yaml
-  # The graph contains web, but this task does not start it.
+  # An ordinary client must still reach repo1, even after a run that moved web.
   devenv --no-tui tasks run test:unrelated
-  test -f unrelated-ran
+  test "$(cat unrelated-port)" = "$base_port"
+  test ! -f allocated-port
+
+  # No two ports are available at or above 65535. Serializing this process
+  # must not try to reserve either port, even when web itself needs to move.
+  cat > extra.nix <<'NIX'
+{ ... }: {
+  processes.unused = {
+    exec = "sleep 60";
+    ports.first.allocate = 65535;
+    ports.second.allocate = 65535;
+  };
+}
+NIX
+  rm unrelated-port
+  devenv --no-tui tasks run test:unrelated
+  test "$(cat unrelated-port)" = "$base_port"
+  test ! -f allocated-port
+  devenv --no-tui tasks run test:port
+  test "$(cat task-port)" != "$base_port"
+  wait_until 15 tcp_is_gone "$(cat task-port)"
+  echo '{ ... }: { }' > extra.nix
+
+  rm -f allocated-port task-port unrelated-port
+  echo 'strict_ports: true' > devenv.local.yaml
+  devenv --no-tui tasks run test:unrelated
+  test "$(cat unrelated-port)" = "$base_port"
   test ! -f allocated-port
   if devenv --no-tui tasks run test:port > strict.log 2>&1; then
     echo "Expected strict port allocation to fail before starting web"
