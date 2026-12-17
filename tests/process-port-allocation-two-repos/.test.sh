@@ -75,6 +75,7 @@ make_repo() {
 import errno
 import socket
 import sys
+from pathlib import Path
 
 address = ("127.0.0.1", int(sys.argv[1]))
 with socket.socket() as sock:
@@ -87,8 +88,11 @@ with socket.socket() as sock:
         raise SystemExit(f"{address} was released before launch")
 with socket.socket() as sock:
     sock.settimeout(2)
-    if sock.connect_ex(address) == 0:
-        raise SystemExit(f"{address} accepted a connection before launch")
+    # tasks run also schedules this prerequisite when attaching to a live
+    # manager. Only the server writes allocated-port, cleared before each start.
+    connected = sock.connect_ex(address) == 0
+    if connected != Path("allocated-port").exists():
+        raise SystemExit(f"unexpected TCP readiness for {address}: {connected}")
 PYTHON
   cat > "$repo/server.py" <<'PY'
 import socket
@@ -254,8 +258,9 @@ stop_repo repo2
 wait_until 15 tcp_is_gone "$base_port" || { cat repo2/up.log; exit 1; }
 wait_until 15 port_is_allocatable "$base_port" || { cat repo2/up.log; exit 1; }
 
+# Foreground startup includes cold shell evaluation and builds.
 start_repo repo1
-wait_until 15 test -s "repo1/allocated-port" || { cat repo1/up.log; exit 1; }
+wait_until 120 test -s "repo1/allocated-port" || { cat repo1/up.log; exit 1; }
 repo1_process_port=$(cat repo1/allocated-port)
 wait_until 15 tcp_is_ready "$repo1_process_port" || { cat repo1/up.log; exit 1; }
 
@@ -317,7 +322,7 @@ NIX
 )
 
 start_repo repo2
-wait_until 15 test -s "repo2/allocated-port" || { cat repo2/up.log; exit 1; }
+wait_until 120 test -s "repo2/allocated-port" || { cat repo2/up.log; exit 1; }
 repo2_process_port=$(cat repo2/allocated-port)
 wait_until 15 tcp_is_ready "$repo2_process_port" || { cat repo2/up.log; exit 1; }
 
