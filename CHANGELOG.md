@@ -17,6 +17,7 @@
 
 ### Bug Fixes
 
+- Fixed the localhost proxy and process Linux capabilities failing on systems that have `doas` but no `sudo`. devenv now falls back to `doas`, and says so when neither is installed ([#3458](https://github.com/cachix/devenv/issues/3458)).
 - Updated bundled Nix to 2.36.1, which fixes downloads that could stall and errors when a binary cache is missing store paths.
 - `devenv gc` no longer creates a project lock file or `.devenv` state directory in the current directory ([#3426](https://github.com/cachix/devenv/issues/3426)).
 - Fixed zsh auto-activation opening a devenv shell with no visible output when prompt initialization redirects terminal I/O, as with Powerlevel10k instant prompt ([#3430](https://github.com/cachix/devenv/issues/3430)).

@@ -22,6 +22,63 @@ const BROKER_ARG: &str = "--devenv-capability-broker";
 const MAX_MESSAGE: usize = 16 * 1024 * 1024;
 static BROKER_ID: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PrivilegeTool {
+    Sudo,
+    Doas,
+}
+
+#[cfg(target_os = "linux")]
+impl PrivilegeTool {
+    /// Prefer `sudo`, and fall back to `doas` on systems without it.
+    fn find() -> Option<Self> {
+        let path = std::env::var_os("PATH")?;
+        [Self::Sudo, Self::Doas].into_iter().find(|tool| {
+            std::env::split_paths(&path).any(|dir| {
+                std::fs::metadata(dir.join(tool.name()))
+                    .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+            })
+        })
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Sudo => "sudo",
+            Self::Doas => "doas",
+        }
+    }
+
+    /// How to authorize the broker when no password prompt is possible.
+    fn non_interactive_hint(self) -> &'static str {
+        match self {
+            Self::Sudo => "run `sudo -v` before devenv",
+            Self::Doas => "allow the command with `nopass` in doas.conf",
+        }
+    }
+}
+
+/// A successful authentication, ready to start the broker.
+#[cfg(target_os = "linux")]
+struct Authentication {
+    tool: PrivilegeTool,
+    /// `doas` cannot cache a password up front, so it asks for it while
+    /// starting the broker itself.
+    prompts_on_launch: bool,
+    /// Keeps the frontend paused until this value is dropped.
+    _pause: Option<FrontendPause>,
+}
+
+#[cfg(target_os = "linux")]
+struct FrontendPause(std::sync::mpsc::SyncSender<()>);
+
+#[cfg(target_os = "linux")]
+impl Drop for FrontendPause {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CapabilityRequest {
     pub process: String,
@@ -119,9 +176,9 @@ fn process_list(requests: &[CapabilityRequest]) -> String {
 /// Authenticate once and start the root broker before a manager detaches.
 ///
 /// `required_now` says whether a capability-bearing process starts in this
-/// invocation. When none does and sudo cannot prompt, the broker is skipped
-/// with a warning instead of failing the whole start. `stderr` receives the
-/// broker's diagnostics; a detached manager should point it at a log file so
+/// invocation. When none does and sudo (or doas) is missing or cannot prompt,
+/// the broker is skipped with a warning instead of failing the whole start.
+/// `stderr` receives the broker's diagnostics; a detached manager should point it at a log file so
 /// the broker never touches a terminal that may go away.
 pub async fn start_capability_broker(
     requests: &[CapabilityRequest],
@@ -150,9 +207,10 @@ pub async fn start_capability_broker(
         for request in requests {
             validate_capabilities(&request.capabilities)?;
         }
-        if !ensure_sudo_authentication(requests, required_now, frontend).await? {
+        let Some(authentication) = authenticate(requests, required_now, frontend).await? else {
             return Ok(None);
-        }
+        };
+        let tool = authentication.tool.name();
         std::fs::create_dir_all(runtime_dir).into_diagnostic()?;
         let id = BROKER_ID.fetch_add(1, Ordering::Relaxed);
         let path = runtime_dir.join(format!(
@@ -162,9 +220,20 @@ pub async fn start_capability_broker(
         let _ = std::fs::remove_file(&path);
         let executable = std::env::current_exe().into_diagnostic()?;
         let allowed = serde_json::to_string(requests).into_diagnostic()?;
-        let mut command = Command::new("sudo");
+        let mut command = Command::new(tool);
+        // A doas that prompts has to stay in the foreground process group to
+        // read the password. The broker itself ignores SIGINT and SIGHUP.
+        if !authentication.prompts_on_launch {
+            command
+                .arg("-n")
+                // Keep terminal signals (Ctrl-C, hangup) away from the broker.
+                // Its lifetime is tied to the manager's socket connection
+                // instead, so a detached manager keeps its broker after the
+                // terminal closes. A new session is deliberately not created:
+                // sudo keys its cached credentials on the controlling terminal.
+                .process_group(0);
+        }
         let mut child = command
-            .arg("-n")
             .arg("--")
             .arg(executable)
             .arg(BROKER_ARG)
@@ -177,17 +246,17 @@ pub async fn start_capability_broker(
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(stderr)
-            // Keep terminal signals (Ctrl-C, hangup) away from the broker. Its
-            // lifetime is tied to the manager's socket connection instead, so a
-            // detached manager keeps its broker after the terminal closes. A
-            // new session is deliberately not created: sudo keys its cached
-            // credentials on the controlling terminal.
-            .process_group(0)
             .spawn()
             .into_diagnostic()
-            .wrap_err("failed to start Linux capability broker through sudo")?;
+            .wrap_err_with(|| format!("failed to start Linux capability broker through {tool}"))?;
         let uid = unsafe { libc::getuid() };
-        let deadline = Instant::now() + Duration::from_secs(30);
+        // Leave time to type a password when the launch itself prompts for it.
+        let timeout = if authentication.prompts_on_launch {
+            300
+        } else {
+            30
+        };
+        let deadline = Instant::now() + Duration::from_secs(timeout);
         loop {
             // The broker binds as root and hands the socket over with chown as
             // its last step before accepting, so ownership marks readiness.
@@ -207,37 +276,54 @@ pub async fn start_capability_broker(
     }
 }
 
-/// Returns whether the broker should be started. `false` means sudo could not
-/// prompt and no process needs capabilities right now.
+/// Returns `None` when the broker should not be started: sudo or doas is
+/// missing or could not prompt, and no process needs capabilities right now.
 #[cfg(target_os = "linux")]
-async fn ensure_sudo_authentication(
+async fn authenticate(
     requests: &[CapabilityRequest],
     required_now: bool,
     frontend: Option<&tokio::sync::mpsc::Sender<devenv_mailbox::FrontendCommand>>,
-) -> Result<bool> {
-    let cached = Command::new("sudo")
+) -> Result<Option<Authentication>> {
+    let Some(tool) = PrivilegeTool::find() else {
+        let reason = "neither sudo nor doas was found in PATH";
+        let hint = "the localhost proxy can run without them on ports above 1023, see DEVENV_PROXY_LISTEN and DEVENV_PROXY_HTTPS_LISTEN";
+        if required_now {
+            bail!("{reason}, and Linux capabilities need one of them; {hint}");
+        }
+        devenv_activity::message(
+            devenv_activity::ActivityLevel::Warn,
+            format!(
+                "{reason}, so {} cannot be started with Linux capabilities",
+                process_list(requests)
+            ),
+        );
+        return Ok(None);
+    };
+    let name = tool.name();
+    let cached = Command::new(name)
         .args(["-n", "true"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
         .is_ok_and(|status| status.success());
     if !cached && !std::io::stderr().is_terminal() {
+        let hint = tool.non_interactive_hint();
         if required_now {
             bail!(
-                "sudo authentication is required for Linux capabilities; run `sudo -v` before devenv in non-interactive environments"
+                "{name} authentication is required for Linux capabilities; {hint} in non-interactive environments"
             );
         }
         devenv_activity::message(
             devenv_activity::ActivityLevel::Warn,
             format!(
-                "sudo cannot prompt here, so {} cannot be started with Linux capabilities until devenv runs from a terminal or after `sudo -v`",
+                "{name} cannot prompt here, so {} cannot be started with Linux capabilities until devenv runs from a terminal, or {hint}",
                 process_list(requests)
             ),
         );
-        return Ok(false);
+        return Ok(None);
     }
 
-    let mut resume = None;
+    let mut pause = None;
     if let Some(frontend) = frontend {
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(0);
         let (resume_tx, resume_rx) = std::sync::mpsc::sync_channel(0);
@@ -247,32 +333,34 @@ async fn ensure_sudo_authentication(
                 resume: resume_rx,
             })
             .await
-            .map_err(|_| miette::miette!("terminal frontend stopped before sudo authentication"))?;
+            .map_err(|_| {
+                miette::miette!("terminal frontend stopped before {name} authentication")
+            })?;
         tokio::task::spawn_blocking(move || ready_rx.recv())
             .await
             .into_diagnostic()?
-            .map_err(|_| miette::miette!("terminal frontend stopped before sudo authentication"))?;
-        resume = Some(resume_tx);
+            .map_err(|_| {
+                miette::miette!("terminal frontend stopped before {name} authentication")
+            })?;
+        pause = Some(FrontendPause(resume_tx));
     }
 
     // The frontend has restored cooked terminal mode at this point. Keeping the
-    // disclosure and sudo prompt in the same pause window ensures the TUI cannot
-    // redraw over the explanation before the user has a chance to read it.
-    let result = (|| {
-        display_capability_requests(requests)?;
-        if cached {
-            return Ok(true);
-        }
-        let status = Command::new("sudo").arg("-v").status().into_diagnostic()?;
+    // disclosure and password prompt in the same pause window ensures the TUI
+    // cannot redraw over the explanation before the user has a chance to read it.
+    display_capability_requests(requests)?;
+    let prompts_on_launch = !cached && tool == PrivilegeTool::Doas;
+    if !cached && tool == PrivilegeTool::Sudo {
+        let status = Command::new(name).arg("-v").status().into_diagnostic()?;
         if !status.success() {
             bail!("sudo authentication failed for the Linux capability broker");
         }
-        Ok(true)
-    })();
-    if let Some(resume) = resume {
-        let _ = resume.send(());
     }
-    result
+    Ok(Some(Authentication {
+        tool,
+        prompts_on_launch,
+        _pause: pause,
+    }))
 }
 
 #[cfg(target_os = "linux")]
@@ -684,14 +772,12 @@ fn run_broker(args: Vec<OsString>) -> Result<()> {
         _ => bail!("expected --socket <path> --allow-json <requests>"),
     };
     if unsafe { libc::geteuid() } != 0 {
-        bail!("broker must run through sudo");
+        bail!("broker must run through sudo or doas");
     }
-    let uid = sudo_id("SUDO_UID")?;
-    let gid = sudo_id("SUDO_GID")?;
+    let Caller { uid, gid, user } = caller(|name| std::env::var(name).ok())?;
     if uid == 0 || gid == 0 {
         bail!("refusing to launch processes as root");
     }
-    let user = CString::new(std::env::var("SUDO_USER").into_diagnostic()?).into_diagnostic()?;
     let allowed_requests: Vec<CapabilityRequest> =
         serde_json::from_str(&allowed_json.to_string_lossy()).into_diagnostic()?;
     let mut allowed = HashMap::<String, HashSet<caps::Capability>>::new();
@@ -1002,11 +1088,35 @@ fn set_caps(value: &HashSet<caps::Capability>) -> Result<()> {
     Ok(())
 }
 #[cfg(target_os = "linux")]
-fn sudo_id(name: &str) -> Result<libc::id_t> {
-    std::env::var(name)
-        .into_diagnostic()?
-        .parse()
-        .into_diagnostic()
+struct Caller {
+    uid: libc::uid_t,
+    gid: libc::gid_t,
+    user: CString,
+}
+
+/// The unprivileged user that started the broker. `sudo` describes it with
+/// `SUDO_UID`, `SUDO_GID` and `SUDO_USER`, while `doas` only sets `DOAS_USER`.
+#[cfg(target_os = "linux")]
+fn caller(var: impl Fn(&str) -> Option<String>) -> Result<Caller> {
+    let required = |name: &str| var(name).ok_or_else(|| miette::miette!("{name} is not set"));
+    let id = |name: &str| required(name)?.parse::<u32>().into_diagnostic();
+    if var("SUDO_UID").is_none()
+        && let Some(name) = var("DOAS_USER")
+    {
+        let user = nix::unistd::User::from_name(&name)
+            .into_diagnostic()?
+            .ok_or_else(|| miette::miette!("unknown DOAS_USER '{name}'"))?;
+        return Ok(Caller {
+            uid: user.uid.as_raw(),
+            gid: user.gid.as_raw(),
+            user: CString::new(name).into_diagnostic()?,
+        });
+    }
+    Ok(Caller {
+        uid: id("SUDO_UID")?,
+        gid: id("SUDO_GID")?,
+        user: CString::new(required("SUDO_USER")?).into_diagnostic()?,
+    })
 }
 #[cfg(target_os = "linux")]
 fn path_cstring(path: &Path) -> Result<CString> {
@@ -1049,6 +1159,29 @@ fn kill_all(known: &HashSet<u32>) {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn broker_caller_comes_from_sudo_or_doas() {
+        let sudo = super::caller(|name| {
+            let value = match name {
+                "SUDO_UID" => "1000",
+                "SUDO_GID" => "100",
+                "SUDO_USER" => "alice",
+                _ => return None,
+            };
+            Some(value.to_string())
+        })
+        .unwrap();
+        assert_eq!((sudo.uid, sudo.gid), (1000, 100));
+        assert_eq!(sudo.user.to_bytes(), b"alice");
+
+        let doas = super::caller(|name| (name == "DOAS_USER").then(|| "root".to_string())).unwrap();
+        assert_eq!((doas.uid, doas.gid), (0, 0));
+        assert_eq!(doas.user.to_bytes(), b"root");
+
+        assert!(super::caller(|_| None).is_err());
+    }
+
     use super::*;
     #[test]
     #[cfg(target_os = "linux")]

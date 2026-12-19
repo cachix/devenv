@@ -9997,7 +9997,7 @@ rec {
           {
             name = "nix";
             packageId = "nix 0.31.3";
-            features = [ "fs" "poll" "process" "resource" "signal" "term" ];
+            features = [ "fs" "poll" "process" "resource" "signal" "term" "user" ];
           }
           {
             name = "portable-pty";

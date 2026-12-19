@@ -126,6 +126,15 @@ requests. Each project keeps its own certificates; the shared proxy selects the
 certificate for the requested hostname. Restart an existing HTTP-only proxy when
 first enabling HTTPS.
 
+Ports below 1024 need `sudo` or `doas` on Linux. To run the proxy without either,
+set `DEVENV_PROXY_LISTEN` (and `DEVENV_PROXY_HTTPS_LISTEN` when using HTTPS) to
+higher ports in the environment of the `devenv` command, and include the port in
+your URLs:
+
+```sh
+$ DEVENV_PROXY_LISTEN=127.0.0.1:8088 devenv up
+```
+
 ## Linux capabilities
 
 <VersionCompatibility version="2.3" />
@@ -151,7 +160,8 @@ capabilities is part of that start. Processes declared with `start.enable =
 false` are reported with a warning and cannot be started later until the
 manager is restarted from a terminal. A privileged broker remains available
 for the lifetime of the manager, so detached processes and supervised restarts
-do not prompt again. The broker can launch only the capability-bearing
+do not prompt again. devenv uses `sudo` for the broker, or `doas` when `sudo` is
+not installed. The broker can launch only the capability-bearing
 processes declared in the evaluated configuration.
 
 On other platforms the option is ignored with a warning and the process starts
