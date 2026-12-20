@@ -99,7 +99,9 @@ true
 
 
 
-Rocq language server package, if available for this version of Rocq.
+The Rocq language server package. VsRocq provides ` vsrocqtop ` for the
+VsRocq editor extension. If VsRocq is unavailable, devenv uses
+` coq-lsp ` when available or leaves the server disabled.
 
 
 
@@ -111,7 +113,7 @@ null or package
 *Default:*
 
 ```nix
-pkgs.rocqPackages.coq-lsp or null
+pkgs.rocqPackages.vsrocq-language-server or (pkgs.rocqPackages.coq-lsp or null)
 ```
 
 *Declared by:*
