@@ -26,7 +26,7 @@
     };
   };
   inputs.nix = {
-    url = "github:cachix/nix/devenv-2.35";
+    url = "github:cachix/nix/devenv-2.36";
     inputs = {
       nixpkgs.follows = "nixpkgs";
       flake-compat.follows = "flake-compat";
@@ -81,9 +81,11 @@
         let
           overlays = [
             inputs.rust-overlay.overlays.default
-            # Exposes `nixComponents2` (the component scope) so we can rebuild the
-            # Nix C/C++ libraries below. `overlays.default` only sets `nix`.
-            inputs.nix.overlays.internal
+            # Exposes the component scope so we can rebuild the Nix C/C++
+            # libraries below. `overlays.default` only sets `nix`.
+            (final: _prev: {
+              nixComponents2 = inputs.nix.lib.makeComponents { pkgs = final; };
+            })
             (final: prev: {
               # Cachix is a runtime executable, including for static devenv builds.
               # Use nixpkgs' generated expression rather than evaluating cabal2nix.

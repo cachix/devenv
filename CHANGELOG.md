@@ -4,6 +4,8 @@
 
 ### Improvements
 
+- Updated the bundled SecretSpec CLI and library to 0.22.0.
+- Made cache directory traversal more resilient when directories are renamed during a scan.
 - Machines now accept existing NixOS, nix-darwin, and Home Manager configurations from flake inputs.
 - Added Groovy language support via `languages.groovy.enable`. Provides the Groovy CLI, and the language server.
 - Interactive PTY shells now mask exact SecretSpec values before they reach the terminal and scrollback, including original contents of file-backed secrets. Valid terminal queries keep their parameters, and OSC 52 clipboard writes redact the decoded contents.
@@ -15,6 +17,16 @@
 
 ### Bug Fixes
 
+- Updated bundled Nix to 2.36.1, which fixes downloads that could stall and errors when a binary cache is missing store paths.
+- `devenv gc` no longer creates a project lock file or `.devenv` state directory in the current directory ([#3426](https://github.com/cachix/devenv/issues/3426)).
+- Fixed zsh auto-activation opening a devenv shell with no visible output when prompt initialization redirects terminal I/O, as with Powerlevel10k instant prompt ([#3430](https://github.com/cachix/devenv/issues/3430)).
+- Fixed `languages.haskell` failing to evaluate on nixpkgs channels that
+  ship date-suffixed GHC patch releases (nixos-26.11's `9.12.4.20261102`).
+  The Haskell Language Server's `supportedGhcVersions` now receives the
+  base release identifier (`9124`) instead of the dots-stripped full
+  version (`912420261102`), which the language server's version enum
+  rejects.
+- Fixed `devenv shell` failing for projects whose `devenv.lock` pins devenv modules from before 2.4, even when the dotenv integration is disabled ([#3384](https://github.com/cachix/devenv/issues/3384)).
 - Fixed `languages.rust.import` being unable to build crates in Cargo workspaces because workspaces do not have a single root crate ([#3416](https://github.com/cachix/devenv/issues/3416)).
 - Fixed nested input overrides in `devenv.yaml` being silently ignored below the first level ([#3378](https://github.com/cachix/devenv/issues/3378)).
 - Fixed terminal replies arriving out of order in `devenv shell`, which could break color detection in commands such as `gh`.
@@ -56,6 +68,8 @@
 - Fixed auto-activation waiting for the next prompt when you `cd` from one devenv project directly into another, so you had to press Enter before the second project's shell started. It now starts right away ([#3129](https://github.com/cachix/devenv/issues/3129)).
 - `devenv up` and `devenv test` no longer run the prerequisites of a process with `start.enable = false`. They now run when that process is started, or when an enabled process depends on it ([#3272](https://github.com/cachix/devenv/issues/3272)).
 - Fixed `languages.javascript.npm.install.enable` corrupting `node_modules` when several shells start at once. Concurrent shells now wait for one npm install to finish instead of running their own.
+- Project SecretSpec `as_path` values now use SecretSpec-owned memory-backed files on Linux and macOS, released when the consumer exits, including after `SIGKILL`. Shells, commands, direnv and `print-dev-env` manage their leases automatically without additional configuration. On macOS, repeated exports from the same shell reuse RAM volumes, and an independent guardian cleans up after a keeper crash, with recovery on the next lease if both helpers are killed. Unsupported platforms return an error.
+- Fixed the process proxy crashing while accepting connections with newer versions of Tokio.
 
 ## 2.4.0 (2026-09-24)
 

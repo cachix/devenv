@@ -17,11 +17,12 @@ pub mod terminal;
 pub mod tracing;
 pub mod user_config;
 pub use devenv_processes as processes;
+mod secret_files;
 mod util;
 
 pub use devenv::{
     ClientRunMode, DIRENVRC, DIRENVRC_VERSION, Devenv, DevenvOptions, ProcessOptions,
-    ProcessStartOutcome, SecretsNeedPrompting, SecretsPromptSource, ShellCommand,
+    ProcessStartOutcome, SecretsNeedPrompting, SecretsPromptSource, ShellCommand, collect_garbage,
     format_shell_exports, is_ai_agent, load_cachix_secretspec, push_shell_fragment,
 };
 pub use devenv_tasks as tasks;

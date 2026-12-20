@@ -4,7 +4,7 @@ set -eu
 export DEVENV_NO_AI_AGENT=1
 
 devenv-run-tests pty redaction.typescript "devenv shell" >/dev/null <<'SCRIPT'
-expect:REDACTION_SHELL_READY
+ready:REDACTION_SHELL_READY
 send:./print-secrets.sh\n
 expect:TOKEN=[REDACTED]
 expect:FILE=[REDACTED]

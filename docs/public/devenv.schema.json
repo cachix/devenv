@@ -221,7 +221,7 @@
           }
         },
         "allowlisted_licenses": {
-          "description": "A list of license names to allow.\nUses nixpkgs license attribute names (e.g. `gpl3Only`, `mit`, `asl20`).\nSee [nixpkgs license list](https://github.com/NixOS/nixpkgs/blob/master/lib/licenses.nix).\n\nDefault: `[]`.",
+          "description": "A list of license names to allow.\nUses nixpkgs license attribute names (e.g. `gpl3Only`, `mit`, `asl20`).\nSee [nixpkgs license list](https://github.com/NixOS/nixpkgs/blob/master/lib/licenses/licenses.nix).\n\nDefault: `[]`.",
           "type": "array",
           "items": {
             "type": "string"
@@ -229,7 +229,7 @@
           "writeOnly": true
         },
         "blocklisted_licenses": {
-          "description": "A list of license names to block.\nUses nixpkgs license attribute names (e.g. `unfree`, `bsl11`).\nSee [nixpkgs license list](https://github.com/NixOS/nixpkgs/blob/master/lib/licenses.nix).\n\nDefault: `[]`.",
+          "description": "A list of license names to block.\nUses nixpkgs license attribute names (e.g. `unfree`, `bsl11`).\nSee [nixpkgs license list](https://github.com/NixOS/nixpkgs/blob/master/lib/licenses/licenses.nix).\n\nDefault: `[]`.",
           "type": "array",
           "items": {
             "type": "string"
@@ -313,7 +313,7 @@
           }
         },
         "allowlisted_licenses": {
-          "description": "A list of license names to allow.\nUses nixpkgs license attribute names (e.g. `gpl3Only`, `mit`, `asl20`).\nSee [nixpkgs license list](https://github.com/NixOS/nixpkgs/blob/master/lib/licenses.nix).\n\nDefault: `[]`.",
+          "description": "A list of license names to allow.\nUses nixpkgs license attribute names (e.g. `gpl3Only`, `mit`, `asl20`).\nSee [nixpkgs license list](https://github.com/NixOS/nixpkgs/blob/master/lib/licenses/licenses.nix).\n\nDefault: `[]`.",
           "type": "array",
           "items": {
             "type": "string"
@@ -321,7 +321,7 @@
           "writeOnly": true
         },
         "blocklisted_licenses": {
-          "description": "A list of license names to block.\nUses nixpkgs license attribute names (e.g. `unfree`, `bsl11`).\nSee [nixpkgs license list](https://github.com/NixOS/nixpkgs/blob/master/lib/licenses.nix).\n\nDefault: `[]`.",
+          "description": "A list of license names to block.\nUses nixpkgs license attribute names (e.g. `unfree`, `bsl11`).\nSee [nixpkgs license list](https://github.com/NixOS/nixpkgs/blob/master/lib/licenses/licenses.nix).\n\nDefault: `[]`.",
           "type": "array",
           "items": {
             "type": "string"

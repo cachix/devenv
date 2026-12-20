@@ -95,6 +95,13 @@ struct PtyArgs {
 
     #[clap(
         long,
+        default_value_t = 600,
+        help = "Seconds allowed per ready: directive (exit 124)"
+    )]
+    startup_timeout: u64,
+
+    #[clap(
+        long,
         default_value = "120x40",
         help = "Initial PTY size as COLSxROWS (including zero dimensions)"
     )]
@@ -725,12 +732,19 @@ async fn run_tests_in_directory(args: &RunArgs) -> Result<Vec<TestResult>> {
 }
 
 fn main() -> Result<ExitCode> {
+    if let Some(code) = devenv_processes::maybe_run_process_guardian() {
+        return Ok(ExitCode::from(code as u8));
+    }
+    if let Some(code) = devenv_processes::maybe_run_capability_helper() {
+        return Ok(ExitCode::from(code as u8));
+    }
     // Dispatch before the Nix/GC runtime and the DEVENV_RUN_TESTS re-exec.
     if let Commands::Pty(pty_args) = Args::parse().command {
         let code = pty::run(
             &pty_args.transcript,
             &pty_args.command,
             std::time::Duration::from_secs(pty_args.step_timeout),
+            std::time::Duration::from_secs(pty_args.startup_timeout),
             &pty_args.size,
         )?;
         return Ok(ExitCode::from((code & 0xff) as u8));

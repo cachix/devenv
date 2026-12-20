@@ -71,8 +71,9 @@ phase_is dummy 'restarts: 0' || fail "dummy was restart-looped by tasks run"
 echo "--- wantedBy selects a process; wantedBy = [ ] opts one out"
 run_bounded 120 devenv tasks run test:wantedby
 [ -f "$state/wantedby-ran" ] || fail "test:wantedby did not run"
+wait_until 10 test -s "$state/wanted-starts" || fail "wanted never recorded its start"
 [ "$(starts wanted)" = 1 ] || fail "wanted should have been started once, got $(starts wanted)"
-phase_is wanted ready || fail "wanted is not running in the manager after tasks run"
+wait_until 10 phase_is wanted ready || fail "wanted is not running in the manager after tasks run"
 [ "$(starts optout)" = 0 ] || fail "optout opted out of selection but was started"
 phase_is optout ready && fail "optout is running"
 

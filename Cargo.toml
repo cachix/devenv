@@ -122,7 +122,8 @@ schematic = { version = "0.19", features = [
 ] }
 secrecy = "0.10"
 # https://github.com/mikaelmello/inquire/pull/330
-secretspec = { git = "https://github.com/cachix/secretspec", rev = "4e12489a9ab3f5fa687776c29388f95738543e14" }
+file-lease = "0.2"
+secretspec = "0.22"
 semver = "1"
 serde = { version = "1.0.228", features = ["derive"] }
 # default-features = false drops the `reqwest` feature (remote https
@@ -168,7 +169,7 @@ uuid = { version = "1.23", features = ["v4"] }
 which = "8.0.2"
 whoami = "2.1.2"
 xdg = "3.0.0"
-walkdir = "2.5"
+walkdir = "3"
 globset = "0.4"
 url = "2"
 human-repr = "1.1"
@@ -181,9 +182,9 @@ signal-hook = "0.4"
 signal-hook-tokio = { version = "0.4", features = ["futures-v0_3"] }
 socket2 = "0.6"
 process-wrap = { version = "9.1", features = ["tokio1"] }
-pingora-core = { version = "=0.8.1", default-features = false }
-pingora-http = { version = "=0.8.1", default-features = false }
-pingora-proxy = { version = "=0.8.1", default-features = false }
+pingora-core = { version = "=0.9.1", default-features = false }
+pingora-http = { version = "=0.9.1", default-features = false }
+pingora-proxy = { version = "=0.9.1", default-features = false }
 portable-pty = "0.9.0"
 ignore = "0.4.25"
 proptest = "1.11"

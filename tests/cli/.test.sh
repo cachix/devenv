@@ -212,6 +212,31 @@ rm -rf test-from-only
 step "-O packages:pkgs appends ad-hoc packages"
 devenv -O packages:pkgs "hello" shell -- hello | matches "Hello, world"
 
+step "gc leaves the current directory and project lock untouched"
+(
+  gc_dir=$(mktemp -d)
+  trap 'rm -rf "$gc_dir"' EXIT
+  export DEVENV_HOME="$gc_dir/devenv-home"
+  # Nix rejects symlinked store parents, including /tmp on macOS.
+  gc_store_root="$(cd "$gc_dir" && pwd -P)/store"
+  gc_args=(--nix-option store "local?root=$gc_store_root" gc)
+
+  mkdir -p "$gc_dir/empty" "$gc_dir/project" "$DEVENV_HOME/gc"
+  ln -s "$gc_dir/missing" "$DEVENV_HOME/gc/stale"
+  cd "$gc_dir/empty"
+  devenv "${gc_args[@]}"
+  [[ -z "$(ls -A)" ]] || fail "gc wrote files in an empty directory"
+  [[ ! -L "$DEVENV_HOME/gc/stale" ]] || fail "gc left a stale global root"
+
+  cd "$gc_dir/project"
+  printf '{}\n' > devenv.nix
+  printf '{"nodes":{"root":{}},"root":"root","version":7}\n' > "$gc_dir/expected.lock"
+  cp "$gc_dir/expected.lock" devenv.lock
+  devenv "${gc_args[@]}"
+  cmp -s devenv.lock "$gc_dir/expected.lock" || fail "gc changed the project lock"
+  [[ ! -e .devenv ]] || fail "gc created a project state directory"
+)
+
 # Containers are Linux-only.
 if [[ "$(uname)" == "Linux" ]]; then
   step "container build fails without required inputs, then succeeds"

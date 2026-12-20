@@ -5,6 +5,25 @@
 }:
 let
   cfg = config.languages.ada;
+
+  # alr finds its own files through argv[0], so argv[0] must be the real binary.
+  alire = pkgs.symlinkJoin {
+    name = "${cfg.alire.package.name}-wrapped";
+    paths = [ cfg.alire.package ];
+    nativeBuildInputs = [ pkgs.makeWrapper ];
+    postBuild = ''
+      wrapProgram $out/bin/alr \
+        --argv0 ${lib.getExe cfg.alire.package} \
+        --suffix PATH : ${
+        lib.makeBinPath [
+          pkgs.curl
+          pkgs.git
+          pkgs.gnutar
+          pkgs.unzip
+        ]
+      }
+    '';
+  };
 in
 {
   options.languages.ada = {
@@ -46,16 +65,6 @@ in
     packages =
       [ cfg.package ]
       ++ lib.optional cfg.gprbuild.enable cfg.gprbuild.package
-      ++ lib.optional cfg.alire.enable cfg.alire.package;
-
-    # Without this, alire produces errors when linking:
-    #  cannot find Scrt1.o: No such file or directory
-    #  cannot find crti.o: No such file or directory
-    #  cannot find -ldl: No such file or directory
-    #  cannot find -lc: No such file or directory
-    #  cannot find crtn.o: No such file or directory
-    env = lib.optionalAttrs cfg.alire.enable {
-      LIBRARY_PATH = "${pkgs.glibc}/lib:$LIBRARY_PATH";
-    };
+      ++ lib.optional cfg.alire.enable alire;
   };
 }

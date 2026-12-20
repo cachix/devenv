@@ -25,7 +25,7 @@
     "@astrojs/sitemap": "^3.7.3",
     "@astrojs/starlight": "^0.41.5",
     "@astrojs/starlight-tailwind": "^5.0.0",
-    "@cachix/site-kit": "https://codeload.github.com/cachix/site-kit/tar.gz/f61f46c72b4e78d0a7d1e5858a4b973c896beb88",
+    "@cachix/site-kit": "https://codeload.github.com/cachix/site-kit/tar.gz/4cf0c1ec62de3a08d93696743769928f623f8cdd",
     "@tailwindcss/vite": "^4.3.3",
     "astro": "^7.4.12",
     "hast-util-select": "^6.0.4",

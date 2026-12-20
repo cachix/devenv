@@ -37,7 +37,7 @@ jobs:
             access-tokens = github.com=${{ secrets.GITHUB_TOKEN }}
 
       - name: Configure Cachix
-        uses: cachix/cachix-action@v17
+        uses: cachix/cachix-action@v18
         with:
           name: devenv
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
@@ -85,7 +85,7 @@ jobs:
             access-tokens = github.com=${{ secrets.GITHUB_TOKEN }}
 
       - name: Configure Cachix
-        uses: cachix/cachix-action@v17
+        uses: cachix/cachix-action@v18
         with:
           name: devenv
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}

@@ -12,6 +12,7 @@ signal-hook.workspace = true
 devenv.workspace = true
 devenv-nix-backend.workspace = true
 devenv-mailbox.workspace = true
+devenv-processes.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
 miette.workspace = true

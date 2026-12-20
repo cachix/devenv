@@ -413,9 +413,7 @@ where
     ) {
         let fds = fds.expect("Pingora provides an inherited listener table on Unix");
         for prebound in self.prebound.drain(..) {
-            fds.lock()
-                .await
-                .add(prebound.bind, prebound.socket.into_raw_fd());
+            fds.lock().add(prebound.bind, prebound.socket.into_raw_fd());
         }
         ready.notify_ready();
         pingora_core::services::Service::start_service(

@@ -75,7 +75,13 @@ _devenv_hook_check() {
         # Mark activated before launching so exiting the shell (or a SIGINT/
         # failure inside it) doesn't re-launch on the next prompt redraw.
         _DEVENV_HOOK_ACTIVATED="$PWD"
-        _DEVENV_HOOK_DIR="$project_dir" _DEVENV_CALLER=hook _DEVENV_SHELL_HINT=@DEVENV_SHELL_HINT@ devenv shell@DEVENV_SHELL_ARGS@
+        # Prompt setup can temporarily redirect zsh's standard streams. Use
+        # its terminal device for the child shell while that redirect is active.
+        if [[ @DEVENV_SHELL_HINT@ == zsh && -o interactive && -c "${TTY:-}" && ( ! -t 0 || ! -t 1 ) ]]; then
+            _devenv_hook_start_shell "$project_dir" <"$TTY" >"$TTY" 2>&1
+        else
+            _devenv_hook_start_shell "$project_dir"
+        fi
         local exit_dir_file="$project_dir/.devenv/exit-dir"
         if [[ -f "$exit_dir_file" ]]; then
             local target_dir
@@ -97,4 +103,8 @@ _devenv_hook_check() {
         # Untrusted project; hint already printed to stderr, suppress on retry.
         _DEVENV_HOOK_UNTRUSTED="$PWD"
     fi
+}
+
+_devenv_hook_start_shell() {
+    _DEVENV_HOOK_DIR="$1" _DEVENV_CALLER=hook _DEVENV_SHELL_HINT=@DEVENV_SHELL_HINT@ devenv shell@DEVENV_SHELL_ARGS@
 }

@@ -19,7 +19,7 @@ jobs:
       - name: Check Ruby LSP gem versions
         run: nix eval --offline --file src/modules/lib/ruby-lsp/check.nix
 
-      - uses: cachix/cachix-action@v17
+      - uses: cachix/cachix-action@v18
         with:
           name: devenv
 
