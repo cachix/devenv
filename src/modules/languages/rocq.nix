@@ -14,18 +14,24 @@ in
     };
     lsp = {
       enable = lib.mkEnableOption "Rocq Prover Language Server." // {
-        default = cfg.enable;
+        default = cfg.enable && cfg.lsp.package != null;
+        defaultText = lib.literalExpression "config.languages.rocq.enable && config.languages.rocq.lsp.package != null";
       };
-      package = lib.mkPackageOption pkgs [ "rocqPackages" "coq-lsp" ] {
-        extraDescription = "Rocq Prover LSP package to use.";
+      package = lib.mkOption {
+        type = lib.types.nullOr lib.types.package;
+        default = pkgs.rocqPackages.coq-lsp or null;
+        defaultText = lib.literalExpression "pkgs.rocqPackages.coq-lsp or null";
+        description = "Rocq language server package, if available for this version of Rocq.";
       };
     };
   };
 
   config = lib.mkIf cfg.enable {
-    packages = [
-      cfg.package
-    ]
-    ++ lib.optional cfg.lsp.enable cfg.lsp.package;
+    assertions = [{
+      assertion = !cfg.lsp.enable || cfg.lsp.package != null;
+      message = "Rocq's language server is unavailable. Set languages.rocq.lsp.package to a compatible package or disable languages.rocq.lsp.enable.";
+    }];
+    packages = [ cfg.package ]
+      ++ lib.optional (cfg.lsp.enable && cfg.lsp.package != null) cfg.lsp.package;
   };
 }
