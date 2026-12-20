@@ -113,6 +113,7 @@ const serviceSeeds: ServiceSeed[] = [
   { slug: 'clickhouse', label: 'ClickHouse', icon: 'clickhouse', color: '#FFCC01', darkColor: '#FFCC01' },
   { slug: 'cockroachdb', label: 'CockroachDB', icon: 'cockroachlabs', color: '#6933FF', darkColor: '#9674FF' },
   { slug: 'couchdb', label: 'CouchDB', icon: 'apachecouchdb', color: '#E42528', darkColor: '#F05A5C' },
+  { slug: 'dragonfly', label: 'Dragonfly', icon: null, aliases: ['dragonflydb'], color: '#5A3EE0', darkColor: '#8B78E9' },
   { slug: 'dynamodb-local', label: 'DynamoDB Local', icon: null, aliases: ['dynamodb'], color: '#C925D1', darkColor: '#E46AE9' },
   { slug: 'elasticmq', label: 'ElasticMQ', icon: null, color: '#86BD48', darkColor: '#A9D66F' },
   { slug: 'elasticsearch', label: 'Elasticsearch', icon: 'elasticsearch', aliases: ['elastic'], color: '#005571', darkColor: '#36B8C5' },
