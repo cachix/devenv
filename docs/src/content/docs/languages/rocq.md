@@ -79,7 +79,7 @@ boolean
 *Default:*
 
 ```nix
-false
+config.languages.rocq.enable && config.languages.rocq.lsp.package != null
 ```
 
 
@@ -99,19 +99,19 @@ true
 
 
 
-The coq-lsp package to use. Rocq Prover LSP package to use.
+Rocq language server package, if available for this version of Rocq.
 
 
 
 *Type:*
-package
+null or package
 
 
 
 *Default:*
 
 ```nix
-pkgs.rocqPackages.coq-lsp
+pkgs.rocqPackages.coq-lsp or null
 ```
 
 *Declared by:*
