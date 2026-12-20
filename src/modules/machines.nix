@@ -172,7 +172,7 @@ let
   nixosEval = machine:
     if isConfiguration machine.nixos then
       machine.nixos.extendModules { modules = devenvNixosModules machine; }
-    else if disko == null then
+    else if disko == null && machine.images == { } then
       throw (outerConfig.lib._mkInputError diskoInputArgs)
     else
       let
@@ -190,9 +190,8 @@ let
         specialArgs = { inherit inputs self; };
         modules = [
           { nixpkgs.hostPlatform = machine.system; }
-          disko.nixosModules.disko
           machine.nixos
-        ] ++ devenvNixosModules machine ++ facterModules;
+        ] ++ lib.optional (disko != null) disko.nixosModules.disko ++ devenvNixosModules machine ++ facterModules;
       };
 
   # Build the nix-darwin toplevel closure for a machine's `nix-darwin` module.
@@ -275,13 +274,23 @@ let
 
   targetOptions = lib.types.submodule {
     options = {
+      system = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = "System selected for deploying an image machine. May be omitted when systems has one entry.";
+      };
+      image = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = "Image format selected for deployment. May be omitted when images has one entry.";
+      };
       host = lib.mkOption {
         type = lib.types.nullOr lib.types.str;
         default = null;
         description = ''
           SSH destination used by `devenv machines install` and `devenv machines deploy`.
           Accepts `user@host`, `user@host:port`, or a full `ssh://user@host:port` URI.
-          Leave unset to activate in process on the current host; this is only valid for `home-manager`.
+          Leave unset for image-only builds or to activate home-manager on the current host.
           Setting it to `"localhost"` is not the same as omitting it: `"localhost"` still routes through SSH.
         '';
         example = "root@laptop.local";
@@ -327,6 +336,59 @@ let
         example = "x86_64-linux";
       };
 
+      systems = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ config.system ];
+        defaultText = lib.literalExpression "[ config.system ]";
+        apply = systems:
+          if systems == [ ] || builtins.length systems != builtins.length (lib.unique systems) then
+            throw "machines.${name}.systems must be a nonempty list of distinct systems"
+          else if config.images != { } && lib.any (system: !(builtins.elem system [ "x86_64-linux" "aarch64-linux" ])) systems then
+            throw "machines.${name}.systems only supports x86_64-linux and aarch64-linux for images"
+          else if config.images != { } && isConfiguration config.nixos && systems != [ config.system ] then
+            throw "machines.${name}.systems must match the supplied NixOS configuration's architecture (${config.system})"
+          else systems;
+        description = "Target systems for the image build matrix. Defaults to the existing machine system.";
+      };
+
+      images = lib.mkOption {
+        type = lib.types.lazyAttrsOf (lib.types.nullOr lib.types.deferredModule);
+        default = { };
+        apply = definitions:
+          let
+            # A disabled mkIf entry in lazyAttrsOf falls back to null. Keep
+            # failures deferred until their format is explicitly selected.
+            images = lib.filterAttrs (_: module: !(builtins.tryEval (module == null)).value) definitions;
+          in
+          if images != { } && config.nixos == null then
+            throw "machines.${name}.images requires a nixos module"
+          else if images != { } && config.nix-darwin != null then
+            throw "machines.${name}.images cannot be combined with nix-darwin"
+          else if lib.any (format: !(builtins.elem format [ "amazon" "google-compute" ])) (builtins.attrNames images) then
+            throw "machines.${name}.images supports amazon and google-compute"
+          else images;
+        description = "Image formats to build, with additional NixOS configuration for each format.";
+      };
+
+      build.images = lib.mkOption {
+        # Keep the lazy merge local. config.lib's `anything` type wraps
+        # functions and recursively merges their results, forcing siblings.
+        type = (lib.types.lazyAttrsOf (lib.types.lazyAttrsOf lib.types.package)) // {
+          name = "outputOf";
+          description = "machine image outputs";
+        };
+        default = { };
+        internal = true;
+        description = "Image artifacts indexed by system and format.";
+      };
+
+      _imageEvals = lib.mkOption {
+        type = lib.types.raw;
+        internal = true;
+        visible = false;
+        description = "Lazy provider-specific configurations for each image system.";
+      };
+
       target = lib.mkOption {
         type = targetOptions;
         default = { };
@@ -351,13 +413,14 @@ let
           options = {
             facter = lib.mkOption {
               type = lib.types.nullOr (lib.types.either lib.types.path lib.types.str);
-              default = ".machines/${name}/facter.json";
-              defaultText = lib.literalExpression ''".machines/''${name}/facter.json"'';
+              default = if config.images != { } then null else ".machines/${name}/facter.json";
+              defaultText = lib.literalExpression ''if config.images != { } then null else ".machines/''${name}/facter.json"'';
               description = ''
                 Path to the [nixos-facter](https://github.com/nix-community/nixos-facter) hardware report for this machine.
 
                 Accepts either a Nix path literal or a string path relative to the devenv project root.
-                Defaults to `.machines/<name>/facter.json`, which `devenv machines install` generates
+                Defaults to `null` for image machines. Otherwise it defaults to
+                `.machines/<name>/facter.json`, which `devenv machines install` generates
                 on first run by probing the target over SSH. The report must be committed to git so that
                 teammates and CI can build the machine closure without reaching the target.
 
@@ -713,9 +776,7 @@ let
         description = "Disko mount script (mount only, no partitioning) for this machine.";
       };
 
-      # Shared lazy NixOS evaluation, set once per machine when `nixos != null`.
-      # Every `build.*` and `installCheck` consumer reads through this option
-      # so `nixosSystem { … }` runs exactly once, instead of once per output.
+      # Share the selected NixOS evaluation between deployment and install checks.
       _nixosEval = lib.mkOption {
         type = lib.types.unspecified;
         internal = true;
@@ -745,54 +806,101 @@ let
       };
     };
 
-    # Evaluate NixOS once per machine. The thunk stays unforced while
-    # `config.nixos == null` because every `build.*` and `installCheck`
-    # consumer guards access behind `lib.mkIf (config.nixos != null) …`.
-    config._nixosEval = lib.mkIf (config.nixos != null) (nixosEval config);
-    config.deploy.facts = if config.nixos != null then config._nixosEval.config.devenvMachineFacts else { };
-
-    config.build =
+    config =
       let
-        diskoOutput = output:
-          config._nixosEval.config.system.build.${output}
-            or (throw "machines.${name}: `devenv machines install` needs disko in the NixOS configuration");
+        imageNames = builtins.attrNames config.images;
+        hasImages = imageNames != [ ];
+        deployable = config.nixos != null && (!hasImages || config.target.host != null);
+        installable = config.nixos != null && !hasImages;
+        selectedSystem =
+          if !hasImages then config.system
+          else if config.target.system != null && builtins.elem config.target.system config.systems then config.target.system
+          else if config.target.system == null && builtins.length config.systems == 1 then builtins.head config.systems
+          else throw "machines.${name}.target.system must select one of machines.${name}.systems for deployment";
+        selectedImage =
+          if config.target.image != null && builtins.elem config.target.image imageNames then config.target.image
+          else if config.target.image == null && builtins.length imageNames == 1 then builtins.head imageNames
+          else throw "machines.${name}.target.image must select one of machines.${name}.images for deployment";
+        homeMachine =
+          if hasImages && deployable then
+            assert lib.assertMsg
+              (!isConfiguration config.home-manager || selectedSystem == config.system)
+              "machines.${name}.target.system must match the supplied Home Manager configuration's architecture.";
+            config // { system = selectedSystem; }
+          else config;
       in
       {
-        deployer = lib.mkIf (config.nixos != null) (lib.mkDefault (import ./machines/deploy.nix {
-          pkgs = config._nixosEval.pkgs;
-          inherit (config.deploy) healthCheck rollbackTimeout;
-        }));
-        nixos = lib.mkIf (config.nixos != null) (lib.mkDefault config._nixosEval.config.system.build.toplevel);
-        diskoScript = lib.mkIf (config.nixos != null) (lib.mkDefault (diskoOutput "diskoScript"));
-        diskoFormatScript = lib.mkIf (config.nixos != null) (lib.mkDefault (diskoOutput "formatScript"));
-        diskoMountScript = lib.mkIf (config.nixos != null) (lib.mkDefault (diskoOutput "mountScript"));
-        nix-darwin = lib.mkIf (config.nix-darwin != null) (lib.mkDefault (buildNixDarwinToplevel config));
-        home-manager = lib.mkIf (config.home-manager != null) (lib.mkDefault (buildHomeManagerToplevel config));
-      };
+        # Share each provider evaluation between the artifact and deployment.
+        # Deployment reads config and pkgs without evaluating the disk builder.
+        _imageEvals = lib.genAttrs (if hasImages then config.systems else [ ]) (system:
+          let base = nixosEval (config // { inherit system; });
+          in lib.mapAttrs
+            (format: module:
+              let
+                provider = base.config.image.modules.${format} or
+                  (throw "The nixpkgs input does not support the ${format} image variant");
+                evaluated = base.extendModules {
+                  modules = [ provider module ] ++ lib.optional (format == "google-compute" && system == "aarch64-linux") {
+                    virtualisation.googleComputeImage.efi = lib.mkDefault true;
+                  };
+                };
+              in
+              {
+                inherit (evaluated) config pkgs;
+                image = evaluated.config.system.build.image;
+              }
+            )
+            config.images);
+        _nixosEval = lib.mkIf deployable (
+          if hasImages then config._imageEvals.${selectedSystem}.${selectedImage}
+          else nixosEval config
+        );
+        deploy.facts = if deployable then config._nixosEval.config.devenvMachineFacts else { };
 
-    # Lazy: only forced when the CLI reads `installCheck.hasRootAuth`
-    # (i.e. during `devenv machines install`), never during `info`/`deploy`.
-    # For home-manager-only machines the default `hasRootAuth = false` stays.
-    config.installCheck = lib.mkIf (config.nixos != null) {
-      hasDisko = config._nixosEval.options ? disko;
-      hasRootAuth =
-        let
-          root = config._nixosEval.config.users.users.root or { };
-          keys = root.openssh.authorizedKeys.keys or [ ];
-          keyFiles = root.openssh.authorizedKeys.keyFiles or [ ];
-          hashAllowsLogin = hash:
-            hash != null
-            && !(lib.hasPrefix "!" hash)
-            && !(lib.hasPrefix "*" hash);
-          hasPassword =
-            hashAllowsLogin (root.hashedPassword or null)
-            || hashAllowsLogin (root.initialHashedPassword or null)
-            || (root.hashedPasswordFile or null) != null
-            || (root.password or null) != null
-            || (root.initialPassword or null) != null;
-        in
-        keys != [ ] || keyFiles != [ ] || hasPassword;
-    };
+        build =
+          let
+            diskoOutput = output:
+              config._nixosEval.config.system.build.${output}
+                or (throw "machines.${name}: `devenv machines install` needs disko in the NixOS configuration");
+          in
+          {
+            images = lib.mapAttrs (_system: formats: lib.mapAttrs (_format: evaluated: evaluated.image) formats) config._imageEvals;
+            deployer = lib.mkIf deployable (lib.mkDefault (import ./machines/deploy.nix {
+              pkgs = config._nixosEval.pkgs;
+              inherit (config.deploy) healthCheck rollbackTimeout;
+            }));
+            nixos = lib.mkIf deployable (lib.mkDefault config._nixosEval.config.system.build.toplevel);
+            diskoScript = lib.mkIf installable (lib.mkDefault (diskoOutput "diskoScript"));
+            diskoFormatScript = lib.mkIf installable (lib.mkDefault (diskoOutput "formatScript"));
+            diskoMountScript = lib.mkIf installable (lib.mkDefault (diskoOutput "mountScript"));
+            nix-darwin = lib.mkIf (config.nix-darwin != null) (lib.mkDefault (buildNixDarwinToplevel config));
+            home-manager = lib.mkIf (config.home-manager != null) (lib.mkDefault (buildHomeManagerToplevel homeMachine));
+          };
+
+        # Lazy: only forced when the CLI reads `installCheck.hasRootAuth`
+        # (i.e. during `devenv machines install`), never during `info`/`deploy`.
+        # For home-manager-only machines the default `hasRootAuth = false` stays.
+        installCheck = lib.mkIf installable {
+          hasDisko = config._nixosEval.options ? disko;
+          hasRootAuth =
+            let
+              root = config._nixosEval.config.users.users.root or { };
+              keys = root.openssh.authorizedKeys.keys or [ ];
+              keyFiles = root.openssh.authorizedKeys.keyFiles or [ ];
+              hashAllowsLogin = hash:
+                hash != null
+                && !(lib.hasPrefix "!" hash)
+                && !(lib.hasPrefix "*" hash);
+              hasPassword =
+                hashAllowsLogin (root.hashedPassword or null)
+                || hashAllowsLogin (root.initialHashedPassword or null)
+                || (root.hashedPasswordFile or null) != null
+                || (root.password or null) != null
+                || (root.initialPassword or null) != null;
+            in
+            keys != [ ] || keyFiles != [ ] || hasPassword;
+        };
+      };
   });
 in
 {
@@ -817,13 +925,29 @@ in
       type = lib.types.attrsOf (lib.types.submodule {
         options = {
           system = lib.mkOption {
-            type = lib.types.str;
-            description = "Machine system copied into CLI metadata.";
+            type = lib.types.nullOr lib.types.str;
+            description = "Deployment system, or null for an unselected multi-system image machine.";
+          };
+          systems = lib.mkOption {
+            type = lib.types.listOf lib.types.str;
+            description = "Image target systems.";
+          };
+          imageFormats = lib.mkOption {
+            type = lib.types.listOf lib.types.str;
+            description = "Configured image formats.";
           };
           target = lib.mkOption {
             description = "Machine SSH target copied into CLI metadata.";
             type = lib.types.submodule {
               options = {
+                system = lib.mkOption {
+                  type = lib.types.nullOr lib.types.str;
+                  description = "Explicit image deployment system.";
+                };
+                image = lib.mkOption {
+                  type = lib.types.nullOr lib.types.str;
+                  description = "Explicit image deployment format.";
+                };
                 host = lib.mkOption {
                   type = lib.types.nullOr lib.types.str;
                   description = "SSH host copied into CLI metadata.";
@@ -907,8 +1031,14 @@ in
 
   config.machinesMeta = lib.mapAttrs
     (_name: m: {
-      inherit (m) system;
-      target = { inherit (m.target) host sshOpts; };
+      system =
+        if m.images == { } then m.system
+        else if m.target.system != null then m.target.system
+        else if builtins.length m.systems == 1 then builtins.head m.systems
+        else null;
+      inherit (m) systems;
+      imageFormats = builtins.attrNames m.images;
+      target = { inherit (m.target) host sshOpts system image; };
       hasNixos = m.nixos != null;
       hasNixDarwin = m.nix-darwin != null;
       hasHomeManager = m.home-manager != null;

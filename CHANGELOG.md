@@ -7,6 +7,7 @@
 - Updated the bundled SecretSpec CLI and library to 0.22.0.
 - Made cache directory traversal more resilient when directories are renamed during a scan.
 - Machines now accept existing NixOS, nix-darwin, and Home Manager configurations from flake inputs.
+- Machines can build AWS and GCP images across configured Linux systems with `devenv machines images build`, including environments prebaked into the image.
 - Added Groovy language support via `languages.groovy.enable`. Provides the Groovy CLI, and the language server.
 - Interactive PTY shells now mask exact SecretSpec values before they reach the terminal and scrollback, including original contents of file-backed secrets. Valid terminal queries keep their parameters, and OSC 52 clipboard writes redact the decoded contents.
 - Reduced the size of the x86_64 Linux devenv package by compacting its dynamic relocation tables.
