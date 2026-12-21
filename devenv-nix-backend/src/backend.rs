@@ -729,6 +729,45 @@ impl NixCBackend {
         })
     }
 
+    /// Put back a cached shell that the store has lost: copy its
+    /// derivations from `.devenv`, then build its outputs and environment.
+    fn restore_shell(&self, paths: &CachedShellPaths) -> Result<()> {
+        let started = std::time::Instant::now();
+        let _guard = UmaskGuard::restrictive();
+        let mut store = self.cnix_store.inner().clone();
+        let copied = crate::drv_cache::restore(&mut store, &paths.drv_path, &self.paths.dotfile)
+            .to_miette()?;
+        let drv = store.parse_store_path(&paths.drv_path).to_miette()?;
+        store
+            .realise(&drv)
+            .to_miette()
+            .wrap_err("Failed to build the cached shell")?;
+        if !std::path::Path::new(&paths.out_path).exists() {
+            bail!(
+                "building the cached shell did not produce {}",
+                paths.out_path
+            );
+        }
+        if let Some(env_path) = &paths.env_path
+            && !std::path::Path::new(env_path).exists()
+        {
+            let (_env, env_store_path) =
+                BuildEnvironment::get_dev_environment(self.cnix_store.inner(), &drv)
+                    .to_miette()
+                    .wrap_err("Failed to build the cached shell's environment")?;
+            let built = store.real_path(&env_store_path).to_miette()?;
+            if built != *env_path {
+                bail!("the cached shell's environment is now {built}, not {env_path}");
+            }
+        }
+        tracing::info!(
+            paths = copied,
+            ms = started.elapsed().as_millis() as u64,
+            "Restored the cached shell from .devenv"
+        );
+        Ok(())
+    }
+
     fn build_attr_uncached(&self, attr_path: &str, activity: &Activity) -> Result<String> {
         let mut eval_state = self.eval_session(activity)?;
         let root_attrs = self.get_or_eval_devenv(&mut eval_state)?;
@@ -868,7 +907,16 @@ impl NixCBackend {
                             Ok(paths) => {
                                 let drv_exists = std::path::Path::new(&paths.drv_path).exists();
                                 let out_exists = std::path::Path::new(&paths.out_path).exists();
-                                if drv_exists && out_exists {
+                                let present = (drv_exists && out_exists)
+                                    || (crate::relocate::enabled()
+                                        && match self.restore_shell(&paths) {
+                                            Ok(()) => true,
+                                            Err(e) => {
+                                                tracing::warn!(error = %e, "Cannot restore the cached shell's store paths, re-evaluating");
+                                                false
+                                            }
+                                        });
+                                if present {
                                     match caching_state
                                         .cached_eval()
                                         .try_restore_cached_state(&cached)
@@ -950,6 +998,11 @@ impl NixCBackend {
                                 .wrap_err(
                                     "Failed to find store paths that hold the project root",
                                 )?;
+                        let mut store = self.cnix_store.inner().clone();
+                        match crate::drv_cache::save(&mut store, &paths.drv_path, &self.paths.dotfile) {
+                            Ok(n) => tracing::debug!(paths = n, "saved shell derivations to .devenv"),
+                            Err(e) => tracing::warn!(error = %e, "Failed to save shell derivations to .devenv"),
+                        }
                     }
                     Ok(paths)
                 })

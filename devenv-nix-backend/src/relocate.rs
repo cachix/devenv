@@ -196,7 +196,7 @@ fn replace_paths(text: &str, pairs: &[(String, String)]) -> String {
 }
 
 /// Every `<store>/<name>` string in `text`.
-fn store_paths_in<'a>(text: &'a str, store: &str) -> Vec<&'a str> {
+pub(crate) fn store_paths_in<'a>(text: &'a str, store: &str) -> Vec<&'a str> {
     let mut out = Vec::new();
     let bytes = text.as_bytes();
     let mut i = 0;
