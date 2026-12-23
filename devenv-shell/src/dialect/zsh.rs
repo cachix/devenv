@@ -195,6 +195,18 @@ zle -N __devenv_reload_widget
             ""
         };
 
+        // Set after the user's .zshrc, which commonly sets HISTFILE itself.
+        // Zsh reads the history file once all startup files have run.
+        let project_history = if ctx.project_history {
+            let path = super::project_history_file(ctx.init_dir, self.name());
+            format!(
+                "\n# Keep this project's command history in its own file.\nHISTFILE={}\n",
+                shell_escape::escape(Cow::Owned(path.to_string_lossy().into_owned()))
+            )
+        } else {
+            String::new()
+        };
+
         let zshenv_content = r#"# devenv zsh .zshenv - runs before /etc/zshrc.
 # Prepend devenv profile site-functions so the system compinit (often
 # called from /etc/zshrc on nix-darwin, Debian, etc.) picks them up.
@@ -249,11 +261,12 @@ fi
 
 # Set devenv prompt prefix
 {prompt_prefix}
-
+{project_history}
 # Hot-reload hook
 {reload_hook}
 "#,
             prompt_prefix = prompt_prefix,
+            project_history = project_history,
             reload_hook = reload_hook,
         );
 
