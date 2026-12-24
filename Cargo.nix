@@ -9541,6 +9541,12 @@ rec {
             packageId = "regex";
           }
           {
+            name = "rustix";
+            packageId = "rustix 1.1.4";
+            target = { target, features }: (target."unix" or false);
+            features = [ "net" ];
+          }
+          {
             name = "schemars";
             packageId = "schemars 1.2.1";
           }

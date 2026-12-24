@@ -69,6 +69,31 @@ PY
 make_repo() {
   local repo=$1
   mkdir -p "$repo"
+  # While web waits for this prerequisite, another project must not be able
+  # to claim its port, and TCP probes must not see a ready server yet.
+  cat > "$repo/check-reservation.py" <<'PYTHON'
+import errno
+import socket
+import sys
+from pathlib import Path
+
+address = ("127.0.0.1", int(sys.argv[1]))
+with socket.socket() as sock:
+    try:
+        sock.bind(address)
+    except OSError as error:
+        if error.errno != errno.EADDRINUSE:
+            raise
+    else:
+        raise SystemExit(f"{address} was released before launch")
+with socket.socket() as sock:
+    sock.settimeout(2)
+    # tasks run also schedules this prerequisite when attaching to a live
+    # manager. Only the server writes allocated-port, cleared before each start.
+    connected = sock.connect_ex(address) == 0
+    if connected != Path("allocated-port").exists():
+        raise SystemExit(f"unexpected TCP readiness for {address}: {connected}")
+PYTHON
   cat > "$repo/server.py" <<'PY'
 import socket
 import sys
@@ -95,6 +120,7 @@ in
   imports = [ ./extra.nix ];
   env.ALLOCATED_PORT = toString allocatedPort;
 
+  tasks."test:prepare".exec = "exec ${lib.getExe pkgs.python3} check-reservation.py ${toString allocatedPort}";
   tasks."test:unrelated".exec = ''
     ${lib.getExe pkgs.python3} -c 'import socket, sys; socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=2).close()' "$ALLOCATED_PORT"
     echo "$ALLOCATED_PORT" > unrelated-port
@@ -109,6 +135,7 @@ in
   };
 
   processes.web = {
+    after = [ "test:prepare@succeeded" ];
     ports.http.allocate = __BASE_PORT__;
     restart.on = "never";
     ready.exec = "test -s allocated-port";
@@ -231,8 +258,9 @@ stop_repo repo2
 wait_until 15 tcp_is_gone "$base_port" || { cat repo2/up.log; exit 1; }
 wait_until 15 port_is_allocatable "$base_port" || { cat repo2/up.log; exit 1; }
 
+# Foreground startup includes cold shell evaluation and builds.
 start_repo repo1
-wait_until 15 test -s "repo1/allocated-port" || { cat repo1/up.log; exit 1; }
+wait_until 120 test -s "repo1/allocated-port" || { cat repo1/up.log; exit 1; }
 repo1_process_port=$(cat repo1/allocated-port)
 wait_until 15 tcp_is_ready "$repo1_process_port" || { cat repo1/up.log; exit 1; }
 
@@ -285,10 +313,16 @@ NIX
   grep -F "disable strict port mode" strict.log || { cat strict.log; exit 1; }
   test ! -f allocated-port
   rm devenv.local.yaml
+
+  # The test runner must also keep the port while web waits for test:prepare.
+  devenv --no-tui test
+  test -s allocated-port
+  test "$(cat allocated-port)" != "$base_port"
+  wait_until 15 tcp_is_gone "$(cat allocated-port)"
 )
 
 start_repo repo2
-wait_until 15 test -s "repo2/allocated-port" || { cat repo2/up.log; exit 1; }
+wait_until 120 test -s "repo2/allocated-port" || { cat repo2/up.log; exit 1; }
 repo2_process_port=$(cat repo2/allocated-port)
 wait_until 15 tcp_is_ready "$repo2_process_port" || { cat repo2/up.log; exit 1; }
 
