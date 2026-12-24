@@ -95,6 +95,19 @@ in
   imports = [ ./extra.nix ];
   env.ALLOCATED_PORT = toString allocatedPort;
 
+  tasks."test:unrelated".exec = ''
+    ${lib.getExe pkgs.python3} -c 'import socket, sys; socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=2).close()' "$ALLOCATED_PORT"
+    echo "$ALLOCATED_PORT" > unrelated-port
+  '';
+  tasks."test:port" = {
+    wantedBy = [ ];
+    after = [ "devenv:processes:web" ];
+    exec = ''
+      test "$ALLOCATED_PORT" = "$(cat allocated-port)"
+      echo "$ALLOCATED_PORT" > task-port
+    '';
+  };
+
   processes.web = {
     ports.http.allocate = __BASE_PORT__;
     restart.on = "never";
@@ -223,6 +236,57 @@ wait_until 15 test -s "repo1/allocated-port" || { cat repo1/up.log; exit 1; }
 repo1_process_port=$(cat repo1/allocated-port)
 wait_until 15 tcp_is_ready "$repo1_process_port" || { cat repo1/up.log; exit 1; }
 
+# A cold tasks run must revalidate the cached port, release the new
+# reservation for the server, and give the task the same port.
+(
+  cd repo2
+  rm -f allocated-port task-port
+  devenv --no-tui tasks run test:port
+  test -s task-port
+  test "$(cat task-port)" != "$base_port"
+  wait_until 15 tcp_is_gone "$(cat task-port)"
+
+  rm -f allocated-port task-port
+  # An ordinary client must still reach repo1, even after a run that moved web.
+  devenv --no-tui tasks run test:unrelated
+  test "$(cat unrelated-port)" = "$base_port"
+  test ! -f allocated-port
+
+  # No two ports are available at or above 65535. Serializing this process
+  # must not try to reserve either port, even when web itself needs to move.
+  cat > extra.nix <<'NIX'
+{ ... }: {
+  processes.unused = {
+    exec = "sleep 60";
+    ports.first.allocate = 65535;
+    ports.second.allocate = 65535;
+  };
+}
+NIX
+  rm unrelated-port
+  devenv --no-tui tasks run test:unrelated
+  test "$(cat unrelated-port)" = "$base_port"
+  test ! -f allocated-port
+  devenv --no-tui tasks run test:port
+  test "$(cat task-port)" != "$base_port"
+  wait_until 15 tcp_is_gone "$(cat task-port)"
+  echo '{ ... }: { }' > extra.nix
+
+  rm -f allocated-port task-port unrelated-port
+  echo 'strict_ports: true' > devenv.local.yaml
+  devenv --no-tui tasks run test:unrelated
+  test "$(cat unrelated-port)" = "$base_port"
+  test ! -f allocated-port
+  if devenv --no-tui tasks run test:port > strict.log 2>&1; then
+    echo "Expected strict port allocation to fail before starting web"
+    exit 1
+  fi
+  grep -F "Port $base_port is already in use" strict.log || { cat strict.log; exit 1; }
+  grep -F "disable strict port mode" strict.log || { cat strict.log; exit 1; }
+  test ! -f allocated-port
+  rm devenv.local.yaml
+)
+
 start_repo repo2
 wait_until 15 test -s "repo2/allocated-port" || { cat repo2/up.log; exit 1; }
 repo2_process_port=$(cat repo2/allocated-port)
@@ -251,6 +315,19 @@ fi
 
 repo2_pid_file=$(manager_pid_file repo2)
 wait_until 15 test -s "$repo2_pid_file" || { cat repo2/up.log; exit 1; }
+# Reuse the running manager's assignment and leave its server running.
+(
+  cd repo2
+  for strict in false true; do
+    echo "strict_ports: $strict" > devenv.local.yaml
+    rm -f task-port
+    devenv --no-tui tasks run test:port
+    test "$(cat task-port)" = "$repo2_process_port"
+    tcp_is_ready "$repo2_process_port"
+  done
+  rm devenv.local.yaml
+)
+
 repo2_shell_port=$(cd repo2 && devenv --no-tui shell -- printenv ALLOCATED_PORT | tail -n 1 | tr -d '[:space:]')
 if [ "$repo2_shell_port" != "$repo2_process_port" ]; then
   echo "Expected repo2 shell to report allocated port $repo2_process_port, got $repo2_shell_port"

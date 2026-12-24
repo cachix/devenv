@@ -1099,6 +1099,43 @@ impl Tasks {
             .collect()
     }
 
+    /// Supply the shell environment after scheduling has resolved process ports.
+    pub fn set_environment(&mut self, env: HashMap<String, String>) {
+        self.env = env;
+    }
+
+    fn required_by_scheduled_task(&self, index: NodeIndex, scheduled: &HashSet<NodeIndex>) -> bool {
+        !self.roots.contains(&index)
+            && self
+                .graph
+                .edges(index)
+                .any(|edge| scheduled.contains(&edge.target()))
+    }
+
+    /// Ports this transient task runner will need to bind, in stable order.
+    pub async fn scheduled_process_ports(&self) -> Vec<(String, String, u16)> {
+        if self.process_owner.is_some() {
+            return Vec::new();
+        }
+        let scheduled: HashSet<_> = self.tasks_order.iter().copied().collect();
+        let mut ports = Vec::new();
+        for &index in &self.tasks_order {
+            let state = self.graph[index].read().await;
+            if state.task.r#type == TaskType::Process
+                && state.task.command.is_some()
+                && let Some(process) = &state.task.process
+                && (process.start.enable || self.required_by_scheduled_task(index, &scheduled))
+            {
+                let name = crate::types::process_name(&state.task.name);
+                for (port, &value) in &process.ports {
+                    ports.push((name.to_owned(), port.clone(), value));
+                }
+            }
+        }
+        ports.sort_unstable();
+        ports
+    }
+
     /// Find cold-start dependencies that cannot progress without manually
     /// starting a process disabled by `start.enable = false`. A noninteractive
     /// caller such as `devenv test` cannot perform that action.
@@ -1673,11 +1710,7 @@ impl Tasks {
                         // After/All also schedule downstream processes. Only
                         // override those required by a scheduled dependent.
                         if !register_unscheduled_processes
-                            && !self.roots.contains(&index)
-                            && self
-                                .graph
-                                .edges(index)
-                                .any(|edge| scheduled.contains(&edge.target()))
+                            && self.required_by_scheduled_task(index, &scheduled)
                         {
                             config.start.enable = true;
                         }
@@ -5661,6 +5694,70 @@ mod schedule_tests {
         );
 
         tasks.process_runner().stop_all().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn scheduled_process_ports_follow_transitive_dependencies() {
+        let service = |name| TaskConfig {
+            process: Some(ProcessConfig {
+                ports: HashMap::from([("http".to_string(), 8080)]),
+                ..Default::default()
+            }),
+            ..process_task(name, vec![])
+        };
+        let (tasks, _tmp) = build_test_tasks_with_run_mode(
+            vec![
+                service("devenv:processes:web"),
+                service("devenv:processes:unused"),
+                oneshot_task("app:prepare", vec!["devenv:processes:web"]),
+                oneshot_task("app:check", vec!["app:prepare"]),
+            ],
+            vec!["app:check".to_string()],
+            RunMode::Before,
+            false,
+        )
+        .await;
+
+        assert_eq!(
+            tasks.scheduled_process_ports().await,
+            vec![("web".to_string(), "http".to_string(), 8080)]
+        );
+    }
+
+    #[tokio::test]
+    async fn disabled_process_only_needs_ports_when_required_by_a_task() {
+        let mut service = disabled_process_after("web", "app:prepare");
+        service
+            .process
+            .as_mut()
+            .unwrap()
+            .ports
+            .insert("http".into(), 8080);
+        let configs = vec![
+            oneshot_task("app:prepare", vec![]),
+            service,
+            oneshot_task("app:check", vec!["devenv:processes:web"]),
+        ];
+        let (tasks, _tmp) = build_test_tasks_with_run_mode(
+            configs.clone(),
+            vec!["devenv:processes:web".into()],
+            RunMode::Single,
+            false,
+        )
+        .await;
+        assert!(tasks.scheduled_process_ports().await.is_empty());
+
+        let (tasks, _tmp) = build_test_tasks_with_run_mode(
+            configs,
+            vec!["app:check".into()],
+            RunMode::Before,
+            false,
+        )
+        .await;
+        assert_eq!(
+            tasks.scheduled_process_ports().await,
+            vec![("web".into(), "http".into(), 8080)]
+        );
     }
 
     #[tokio::test]

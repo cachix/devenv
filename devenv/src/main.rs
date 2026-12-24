@@ -1583,7 +1583,15 @@ async fn dispatch_command(
                 input_json,
             } => {
                 let output = devenv
-                    .tasks_run(tasks, mode, show_output, input, input_json, verbosity)
+                    .tasks_run(
+                        tasks,
+                        mode,
+                        show_output,
+                        input,
+                        input_json,
+                        verbosity,
+                        config_strict_ports,
+                    )
                     .await?;
                 Ok(CommandResult::Print(format!("{output}\n")))
             }

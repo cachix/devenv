@@ -56,6 +56,7 @@
 - Fixed rapid process restarts failing because a stopped process still held its ownership claim.
 - Starting a process on demand now starts never-started, enabled process dependencies. Explicitly stopped and disabled dependencies stay off ([#3229](https://github.com/cachix/devenv/issues/3229)).
 - Fixed `devenv machines install` hanging while uploading store paths when no SSH connection was already open ([#3254](https://github.com/cachix/devenv/issues/3254)).
+- `devenv tasks run` now picks a free port for process dependencies when the base port is busy. Unrelated services keep their existing ports, even when those ports are occupied ([#3343](https://github.com/cachix/devenv/issues/3343)).
 - Fixed `devenv tasks run` starting a second copy of processes that `devenv up` already supervises, which crash-looped services such as PostgreSQL. Task runs now reuse that manager without repeating setup tasks or stopping its processes, and process dependency waits observe its current state without missing readiness or exit changes ([#3137](https://github.com/cachix/devenv/issues/3137)).
 - Nushell hot reload no longer breaks commands that use structured environment variables and now removes variables that disappeared after a reload ([#3230](https://github.com/cachix/devenv/issues/3230)).
 - MySQL now creates configured databases and users when started with `devenv up`, including `devenv up mysql` ([#2843](https://github.com/cachix/devenv/issues/2843)).
