@@ -5,15 +5,22 @@
   config,
   ...
 }:
+let
+  components = import ../nix/nix-components.nix {
+    inherit (inputs) nix;
+    pkgs = inputs.nix.inputs.nixpkgs.legacyPackages.${pkgs.stdenv.system};
+  };
+in
 {
   packages = [
-    inputs.nix.packages.${pkgs.stdenv.system}.nix-expr-c
-    inputs.nix.packages.${pkgs.stdenv.system}.nix-store-c
-    inputs.nix.packages.${pkgs.stdenv.system}.nix-util-c
-    inputs.nix.packages.${pkgs.stdenv.system}.nix-flake-c
-    inputs.nix.packages.${pkgs.stdenv.system}.nix-cmd-c
-    inputs.nix.packages.${pkgs.stdenv.system}.nix-fetchers-c
-    inputs.nix.packages.${pkgs.stdenv.system}.nix-main-c
+    components.nix-everything.dev # Required for integration tests
+    components.nix-expr-c
+    components.nix-store-c
+    components.nix-util-c
+    components.nix-flake-c
+    components.nix-cmd-c
+    components.nix-fetchers-c
+    components.nix-main-c
     pkgs.boehmgc
     pkgs.rustPlatform.bindgenHook
   ];
