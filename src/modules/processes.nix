@@ -455,6 +455,13 @@ in
         example = "process-compose";
       };
 
+      detach = lib.mkOption {
+        type = types.bool;
+        internal = true;
+        default = false;
+        description = "Whether the manager arguments request a detached start.";
+      };
+
       before = lib.mkOption {
         type = types.lines;
         description = "Bash code to execute before starting processes.";
@@ -700,10 +707,17 @@ in
           ${lib.optionalString config.devenv.debug "set -x"}
 
           ${config.process.manager.before}
+          beforePID=''${!:-}
 
           ${config.process.manager.command}
 
-          backgroundPID=$!
+          managerStatus=$?
+          backgroundPID=''${!:-}
+          # Foreground managers such as mprocs have already returned.
+          # Don't wait on a background job left by the before hook.
+          if [[ "$backgroundPID" == "$beforePID" ]]; then
+            exit "$managerStatus"
+          fi
 
           down() {
             echo "Stopping processes..."
@@ -715,7 +729,8 @@ in
 
           trap down SIGINT SIGTERM
 
-          wait
+          # A bare wait would report success even if the manager failed.
+          wait "$backgroundPID"
         '';
 
         ci = [ config.procfileScript ];

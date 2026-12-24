@@ -9,13 +9,16 @@
 //! - If replay fails (port in use), the cache is invalidated
 
 use serde::{Deserialize, Serialize};
+use socket2::Socket;
 use std::collections::HashMap;
-use std::net::TcpListener;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::resource::{ReplayError, ReplayableResource};
+
+#[cfg(unix)]
+mod handoff;
 
 /// Default host for port allocation in tests.
 pub const DEFAULT_HOST: &str = "127.0.0.1";
@@ -40,21 +43,25 @@ enum PortOwnerLookup {
     Unknown(String),
 }
 
-/// Guard holding port reservations. Releases ports when dropped.
-///
-/// This implements RAII-style port management: ports are held (via bound TcpListeners)
-/// until this guard is dropped, at which point the listeners are closed and the
-/// ports become available for processes to bind.
-///
-/// Each port may have up to two listeners: one on all IPv4 interfaces and one on
-/// IPv6 loopback.
+/// Bound, non-listening sockets held until their owning process launches.
+/// A port can have both an IPv4 and an IPv6 reservation.
+#[derive(Default)]
 pub struct PortReservations {
-    ports: HashMap<u16, Vec<TcpListener>>,
+    ports: HashMap<u16, Vec<Socket>>,
 }
 
 impl PortReservations {
-    pub fn new(ports: HashMap<u16, Vec<TcpListener>>) -> Self {
+    pub fn new(ports: HashMap<u16, Vec<Socket>>) -> Self {
         Self { ports }
+    }
+
+    /// Move both address families for a single process out of the startup set.
+    pub fn take_for(&mut self, ports: impl Iterator<Item = u16>) -> Self {
+        Self::new(
+            ports
+                .filter_map(|port| self.ports.remove(&port).map(|sockets| (port, sockets)))
+                .collect(),
+        )
     }
 
     /// Get the list of reserved ports
@@ -77,21 +84,21 @@ impl Drop for PortReservations {
                 self.ports.keys().collect::<Vec<_>>()
             );
         }
-        // TcpListeners are dropped here, releasing the ports
+        // sockets are dropped here, releasing the ports
     }
 }
 
-/// Entry for an allocated port, containing the port number and held listeners.
-/// Listeners (IPv4 + optionally IPv6) are taken when processes start, but the
+/// Entry for an allocated port, containing the port number and held sockets.
+/// Sockets (IPv4 + optionally IPv6) are taken when processes start, but the
 /// port value remains cached for subsequent evaluations.
 struct PortEntry {
     port: u16,
     base: u16,
     /// True when this value came from a running process manager.
     seeded: bool,
-    /// Listeners holding the port reservation. May contain an IPv4 listener,
-    /// an IPv6 listener, or both. Empty after `take_reservations()` is called.
-    listeners: Vec<TcpListener>,
+    /// Sockets holding the port reservation. May contain an IPv4 socket,
+    /// an IPv6 socket, or both. Empty after `take_reservations()` is called.
+    sockets: Vec<Socket>,
 }
 
 /// Spec for replaying port allocations from cache.
@@ -167,7 +174,7 @@ impl PortAllocator {
 
     /// Pre-populate port allocations from an external source (e.g., a running process manager).
     ///
-    /// Inserts entries without binding any ports (empty listeners). This is used to seed
+    /// Inserts entries without binding any ports (empty sockets). This is used to seed
     /// the allocator with allocations from a running native manager so that subsequent
     /// `allocate()` calls during Nix evaluation return the already-assigned ports.
     ///
@@ -183,7 +190,7 @@ impl PortAllocator {
                 port: *port,
                 base: *port,
                 seeded: true,
-                listeners: vec![],
+                sockets: vec![],
             });
         }
     }
@@ -242,7 +249,7 @@ impl PortAllocator {
     /// If this (process_name, port_name) pair was already allocated, returns the
     /// cached port value. Otherwise, finds an available port starting from base.
     ///
-    /// The port is held via a TcpListener until `take_reservations()` is called.
+    /// The port is held via a bound socket until `take_reservations()` is called.
     ///
     /// In strict mode, only tries the base port and fails with process info if unavailable.
     pub fn allocate(&self, process_name: &str, port_name: &str, base: u16) -> Result<u16, String> {
@@ -273,20 +280,20 @@ impl PortAllocator {
             if allocated_ports.contains(&base) {
                 return Err(format!(
                     "Port {} is already in use by another process in this devenv session. \
-                     Use --strict-ports=false to auto-allocate an available port.",
+                     Free the port or disable strict port mode to allow automatic allocation.",
                     base
                 ));
             }
 
             match reserve_exact_port(base) {
-                Ok(listeners) => {
+                Ok(sockets) => {
                     ports.insert(
                         key,
                         PortEntry {
                             port: base,
                             base,
                             seeded: false,
-                            listeners,
+                            sockets,
                         },
                     );
                     return Ok(base);
@@ -295,7 +302,7 @@ impl PortAllocator {
                     let process_info = get_process_using_port(base);
                     return Err(format!(
                         "Port {} is already in use{}. \
-                         Use --strict-ports=false to auto-allocate an available port.",
+                         Free the port or disable strict port mode to allow automatic allocation.",
                         base, process_info
                     ));
                 }
@@ -314,7 +321,7 @@ impl PortAllocator {
                 continue;
             }
 
-            let Ok(listeners) = reserve_port(port) else {
+            let Ok(sockets) = reserve_port(port) else {
                 continue;
             };
 
@@ -324,7 +331,7 @@ impl PortAllocator {
                     port,
                     base,
                     seeded: false,
-                    listeners,
+                    sockets,
                 },
             );
             return Ok(port);
@@ -338,25 +345,24 @@ impl PortAllocator {
 
     /// Take all port reservations, returning a guard that releases them on drop.
     ///
-    /// Extracts the TcpListeners but keeps the port allocations cached so that
+    /// Extracts the sockets but keeps the port allocations cached so that
     /// subsequent evaluations return the same port values.
     ///
-    /// Call this just before spawning the process manager so ports are released
-    /// right before use.
+    /// Transfer the guard to the scheduler so each process releases its own ports.
     pub fn take_reservations(&self) -> PortReservations {
         let mut ports = self
             .ports
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-        // Extract listeners while keeping entries for caching
-        let listeners: HashMap<u16, Vec<TcpListener>> = ports
+        // Extract sockets while keeping entries for caching
+        let sockets: HashMap<u16, Vec<Socket>> = ports
             .values_mut()
-            .filter(|entry| !entry.listeners.is_empty())
-            .map(|entry| (entry.port, std::mem::take(&mut entry.listeners)))
+            .filter(|entry| !entry.sockets.is_empty())
+            .map(|entry| (entry.port, std::mem::take(&mut entry.sockets)))
             .collect();
 
-        PortReservations::new(listeners)
+        PortReservations::new(sockets)
     }
 
     /// Allocate a specific port (for cache replay).
@@ -406,14 +412,14 @@ impl PortAllocator {
         };
 
         match reserve_result {
-            Ok(listeners) => {
+            Ok(sockets) => {
                 ports.insert(
                     key,
                     PortEntry {
                         port,
                         base: port,
                         seeded: false,
-                        listeners,
+                        sockets,
                     },
                 );
                 Ok(port)
@@ -424,7 +430,7 @@ impl PortAllocator {
                     let info = get_process_using_port(port);
                     return Err(format!(
                         "Port {} is already in use{}. \
-                         Use --strict-ports=false to auto-allocate an available port.",
+                         Free the port or disable strict port mode to allow automatic allocation.",
                         port, info
                     ));
                 }
@@ -442,7 +448,7 @@ impl PortAllocator {
                             port,
                             base: port,
                             seeded: false,
-                            listeners: vec![],
+                            sockets: vec![],
                         },
                     );
                     return Ok(port);
@@ -534,9 +540,9 @@ impl Default for PortAllocator {
     }
 }
 
-/// Reserve a port by binding listeners that cover all interfaces.
+/// Reserve a port by binding sockets that cover all interfaces.
 ///
-/// Returns held listeners on success. Returns `Err(())` when the port is already
+/// Returns held sockets on success. Returns `Err(())` when the port is already
 /// in use by another process.
 ///
 /// Uses `socket2` to create sockets without `SO_REUSEADDR`, which Rust's
@@ -545,11 +551,11 @@ impl Default for PortAllocator {
 /// including wildcard bindings. This is critical on macOS/BSD where
 /// `SO_REUSEADDR` would allow both `0.0.0.0:port` and `127.0.0.1:port`
 /// to coexist.
-fn reserve_port(port: u16) -> Result<Vec<TcpListener>, std::io::Error> {
+fn reserve_port(port: u16) -> Result<Vec<Socket>, std::io::Error> {
     reserve_port_with(port, bind_no_reuse, ipv6_socket_available)
 }
 
-fn reserve_exact_port(port: u16) -> Result<Vec<TcpListener>, std::io::Error> {
+fn reserve_exact_port(port: u16) -> Result<Vec<Socket>, std::io::Error> {
     reserve_exact_port_with(
         port,
         reserve_port,
@@ -563,9 +569,9 @@ fn reserve_exact_port_with<Reserve, ProcessInfo, Sleep>(
     mut reserve: Reserve,
     mut process_using_port: ProcessInfo,
     mut sleep: Sleep,
-) -> Result<Vec<TcpListener>, std::io::Error>
+) -> Result<Vec<Socket>, std::io::Error>
 where
-    Reserve: FnMut(u16) -> Result<Vec<TcpListener>, std::io::Error>,
+    Reserve: FnMut(u16) -> Result<Vec<Socket>, std::io::Error>,
     ProcessInfo: FnMut(u16) -> PortOwnerLookup,
     Sleep: FnMut(Duration),
 {
@@ -574,7 +580,7 @@ where
 
     loop {
         match reserve(port) {
-            Ok(listeners) => return Ok(listeners),
+            Ok(sockets) => return Ok(sockets),
             Err(err) => {
                 let process_info = process_using_port(port);
                 let can_retry = err.kind() == std::io::ErrorKind::AddrInUse
@@ -607,9 +613,9 @@ fn reserve_port_with<Bind, Ipv6Available>(
     port: u16,
     mut bind: Bind,
     ipv6_socket_available: Ipv6Available,
-) -> Result<Vec<TcpListener>, std::io::Error>
+) -> Result<Vec<Socket>, std::io::Error>
 where
-    Bind: FnMut(socket2::Domain, &str, u16) -> Result<TcpListener, std::io::Error>,
+    Bind: FnMut(socket2::Domain, &str, u16) -> Result<Socket, std::io::Error>,
     Ipv6Available: Fn() -> bool,
 {
     let v4 = bind(socket2::Domain::IPV4, "0.0.0.0", port)?;
@@ -649,11 +655,7 @@ fn ipv6_socket_available() -> bool {
 }
 
 /// Bind a TCP socket to `addr:port` without setting `SO_REUSEADDR`.
-fn bind_no_reuse(
-    domain: socket2::Domain,
-    addr: &str,
-    port: u16,
-) -> Result<TcpListener, std::io::Error> {
+fn bind_no_reuse(domain: socket2::Domain, addr: &str, port: u16) -> Result<Socket, std::io::Error> {
     use std::net::SocketAddr;
 
     let socket = socket2::Socket::new(domain, socket2::Type::STREAM, Some(socket2::Protocol::TCP))?;
@@ -661,8 +663,9 @@ fn bind_no_reuse(
         .parse()
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
     socket.bind(&socket2::SockAddr::from(sock_addr))?;
-    socket.listen(1)?;
-    Ok(TcpListener::from(socket))
+    // A waiting process must exclude other binders without passing TCP
+    // readiness checks before its child has even started.
+    Ok(socket)
 }
 
 /// Try to find the process using a given port.
@@ -714,6 +717,7 @@ fn lookup_process_using_port(port: u16) -> PortOwnerLookup {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::TcpListener;
 
     #[test]
     fn test_port_allocator_basic() {
@@ -775,7 +779,7 @@ mod tests {
         assert!(ports.contains(&port1));
         assert!(ports.contains(&port2));
 
-        // After taking, listeners are gone but cache remains
+        // After taking, sockets are gone but cache remains
         let empty = allocator.take_reservations();
         assert!(empty.is_empty());
     }
@@ -786,11 +790,11 @@ mod tests {
         allocator.set_enabled(true);
         let port = allocator.allocate("server", "http", 49500).unwrap();
 
-        // Port should be held via a listener in the reservations
+        // Port should be held via a socket in the reservations
         let reservations = allocator.take_reservations();
         assert!(reservations.ports().contains(&port));
 
-        // After dropping, a second take should be empty (listeners were consumed)
+        // After dropping, a second take should be empty (sockets were consumed)
         drop(reservations);
         let empty = allocator.take_reservations();
         assert!(empty.is_empty());
@@ -990,7 +994,7 @@ mod tests {
             .allocate_exact("server", "http", port)
             .unwrap_err();
         assert!(err.contains("already in use"));
-        assert!(err.contains("--strict-ports=false"));
+        assert!(err.contains("disable strict port mode"));
 
         drop(external);
     }
@@ -1034,8 +1038,8 @@ mod tests {
 
     #[test]
     fn test_bind_no_reuse_returns_addr_in_use_error() {
-        let listener = bind_no_reuse(socket2::Domain::IPV4, "0.0.0.0", 0).unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let socket = bind_no_reuse(socket2::Domain::IPV4, "0.0.0.0", 0).unwrap();
+        let port = socket.local_addr().unwrap().as_socket().unwrap().port();
 
         let err = bind_no_reuse(socket2::Domain::IPV4, "0.0.0.0", port).unwrap_err();
         assert_eq!(
@@ -1048,12 +1052,12 @@ mod tests {
     #[test]
     fn test_reserve_port_falls_back_to_ipv4_on_addr_not_available() {
         let mut calls = 0;
-        let listeners = reserve_port_with(
+        let sockets = reserve_port_with(
             0,
             |_, _, _| {
                 calls += 1;
                 if calls == 1 {
-                    TcpListener::bind("127.0.0.1:0")
+                    TcpListener::bind("127.0.0.1:0").map(Socket::from)
                 } else {
                     Err(std::io::Error::new(
                         std::io::ErrorKind::AddrNotAvailable,
@@ -1065,18 +1069,18 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(listeners.len(), 1, "Should keep the IPv4 reservation only");
+        assert_eq!(sockets.len(), 1, "Should keep the IPv4 reservation only");
     }
 
     #[test]
     fn test_reserve_port_preserves_ipv6_unavailable_host_behavior() {
         let mut calls = 0;
-        let listeners = reserve_port_with(
+        let sockets = reserve_port_with(
             0,
             |_, _, _| {
                 calls += 1;
                 if calls == 1 {
-                    TcpListener::bind("127.0.0.1:0")
+                    TcpListener::bind("127.0.0.1:0").map(Socket::from)
                 } else {
                     Err(std::io::Error::new(
                         std::io::ErrorKind::PermissionDenied,
@@ -1089,7 +1093,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            listeners.len(),
+            sockets.len(),
             1,
             "Should fall back when IPv6 is unavailable"
         );
@@ -1103,7 +1107,7 @@ mod tests {
             |_, _, _| {
                 calls += 1;
                 if calls == 1 {
-                    TcpListener::bind("127.0.0.1:0")
+                    TcpListener::bind("127.0.0.1:0").map(Socket::from)
                 } else {
                     Err(std::io::Error::new(
                         std::io::ErrorKind::PermissionDenied,
@@ -1153,7 +1157,7 @@ mod tests {
         let mut attempts = 0;
         let mut sleeps = Vec::new();
 
-        let listeners = reserve_exact_port_with(
+        let sockets = reserve_exact_port_with(
             6380,
             |_| {
                 attempts += 1;
@@ -1163,7 +1167,7 @@ mod tests {
                         "transient teardown window",
                     ))
                 } else {
-                    Ok(vec![TcpListener::bind("127.0.0.1:0").unwrap()])
+                    Ok(vec![TcpListener::bind("127.0.0.1:0").unwrap().into()])
                 }
             },
             |_| PortOwnerLookup::Ownerless,
@@ -1173,7 +1177,7 @@ mod tests {
 
         assert_eq!(attempts, 3, "Should retry until the reservation succeeds");
         assert_eq!(sleeps.len(), 2, "Should sleep between retry attempts");
-        assert_eq!(listeners.len(), 1);
+        assert_eq!(sockets.len(), 1);
     }
 
     #[test]
@@ -1181,7 +1185,7 @@ mod tests {
         let mut attempts = 0;
         let mut sleeps = Vec::new();
 
-        let listeners = reserve_exact_port_with(
+        let sockets = reserve_exact_port_with(
             6380,
             |_| {
                 attempts += 1;
@@ -1191,7 +1195,7 @@ mod tests {
                         "long transient teardown window",
                     ))
                 } else {
-                    Ok(vec![TcpListener::bind("127.0.0.1:0").unwrap()])
+                    Ok(vec![TcpListener::bind("127.0.0.1:0").unwrap().into()])
                 }
             },
             |_| PortOwnerLookup::Ownerless,
@@ -1208,7 +1212,7 @@ mod tests {
             20,
             "Should sleep between each transient retry"
         );
-        assert_eq!(listeners.len(), 1);
+        assert_eq!(sockets.len(), 1);
     }
 
     #[test]
@@ -1222,7 +1226,7 @@ mod tests {
                 attempts += 1;
                 Err(std::io::Error::new(
                     std::io::ErrorKind::AddrInUse,
-                    "real listener still bound",
+                    "real socket still bound",
                 ))
             },
             |_| PortOwnerLookup::Owned(" (PID 123)".to_string()),
