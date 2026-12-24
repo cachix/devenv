@@ -99,6 +99,21 @@ in
       default = "";
     };
 
+    interactiveShell = lib.genAttrs [ "bash" "zsh" "fish" "nu" ] (shell: lib.mkOption {
+      type = types.lines;
+      description = ''
+        ${shell} code to run when `devenv shell` starts an interactive ${shell}, after the user's own configuration.
+        Use it for prompts, aliases and completions. It doesn't run for `devenv shell -- <command>`, tasks, or direnv.
+      ''
+      + (
+        if shell == "bash" then
+          "Before devenv 2.4.1 and in `nix develop`, it runs as part of `enterShell`."
+        else
+          "Requires devenv 2.4.1 or newer."
+      );
+      default = "";
+    });
+
     overlays = lib.mkOption {
       type = types.listOf (types.functionTo (types.functionTo types.attrs));
       description = "List of overlays to apply to pkgs. Each overlay is a function that takes two arguments: final and prev. Supported by devenv 1.4.2 or newer.";
@@ -462,6 +477,26 @@ in
               right = [ ];
               wrong = orderedPackages;
             };
+
+        # The CLI starts bash first, runs the shellHook, and then switches to the
+        # user's shell. Tell it where to find the code for that shell. The variables
+        # are not exported, so they don't leak into direnv or nested shells.
+        supportsInteractiveHooks = config.devenv.cli.version != null
+          && lib.versionAtLeast config.devenv.cli.version "2.4.1";
+        interactiveHooks =
+          if supportsInteractiveHooks then
+            lib.concatStrings
+              (lib.mapAttrsToList
+                (shell: code: lib.optionalString (code != "") ''
+                  _devenv_interactive_${shell}=${pkgs.writeText "devenv-interactive.${shell}" code}
+                '')
+                config.interactiveShell)
+          else
+            lib.optionalString (config.interactiveShell.bash != "") ''
+              if [[ $- == *i* ]]; then
+                source ${pkgs.writeText "devenv-interactive.bash" config.interactiveShell.bash}
+              fi
+            '';
       in
       performAssertions (
         (pkgs.mkShell.override { stdenv = config.stdenv; }) (
@@ -472,6 +507,7 @@ in
             shellHook = ''
               ${lib.optionalString config.devenv.debug "set -x"}
               ${config.enterShell}
+              ${interactiveHooks}
             '';
           }
           // config.env

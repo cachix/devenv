@@ -6,6 +6,14 @@ use std::path::{Path, PathBuf};
 /// Bash shell dialect implementation.
 pub struct BashDialect;
 
+impl BashDialect {
+    /// Run the code from the `interactiveShell.bash` option.
+    /// `enterShell` sets the variable to a store path.
+    pub const INTERACTIVE_HOOK: &str = r#"if [ -n "${_devenv_interactive_bash:-}" ]; then
+    source "$_devenv_interactive_bash"
+fi"#;
+}
+
 impl ShellDialect for BashDialect {
     fn name(&self) -> &str {
         "bash"
@@ -95,6 +103,9 @@ if [[ -n "${{__devenv_enable_exit_on_cd_out:-}}" ]]; then
     unset __devenv_enable_exit_on_cd_out
 fi
 
+# Run `interactiveShell.bash` after the user's configuration.
+{interactive_hook}
+
 # Hot-reload hook (PROMPT_COMMAND integration)
 {reload_hook}
 
@@ -106,6 +117,7 @@ set -o history
 "#,
             env_diff_helpers = ctx.env_diff_helpers,
             env_script_path = ctx.env_script_path.to_string_lossy(),
+            interactive_hook = Self::INTERACTIVE_HOOK,
             reload_hook = ctx.reload_hook,
             prompt_prefix = if ctx.prompt_prefix {
                 self.prompt_prefix()
