@@ -1833,7 +1833,7 @@ mod tests {
         let args = BootstrapArgs::from_serializable(&TinyArgs { version: "test" }).unwrap();
         let primops = PrimopRegistry::new();
         let mut settings = NixSettings::default();
-        let key = |settings| cache_key_args(&args, &primops, settings);
+        let key = |settings: &NixSettings| cache_key_args(&args, &primops, settings);
         let pure = key(&settings);
         settings
             .nix_options
