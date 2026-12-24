@@ -13,10 +13,12 @@
 - `q` now detaches from `devenv processes attach` straight away, leaving the processes running, and detaches from its interrupt prompt too. In a foreground `devenv up`, where quitting stops the processes, `q` opens the quit prompt ([#3264](https://github.com/cachix/devenv/issues/3264)).
 - Added the `tui.emoji` user setting. Set it to `false` to replace the emoji in the interactive shell status line, such as the eye in `devenv watching 11 files`, with non-emoji Unicode glyphs. It defaults to `true`, and the status line stays visible with file watching and automatic reload unchanged.
 - Updating a remote configuration now composes its updated YAML and dependencies before writing `devenv.lock`, so a second invocation is not needed to finish the update.
+- Added `interactiveShell.bash`, `interactiveShell.zsh`, `interactiveShell.fish` and `interactiveShell.nu` for code that runs only in an interactive `devenv shell`, in the shell you use. `enterShell` always runs in bash, so prompts and aliases set there were lost in other shells ([#3011](https://github.com/cachix/devenv/issues/3011)).
 - `devenv.yaml` can now compose configuration from remote input imports using the existing `inputs` and `imports` syntax. Remote YAML imports and their transitive inputs are pinned in the importing project's `devenv.lock`; the root project's input declarations retain precedence, allowing shared configurations to reuse a single `nixpkgs` input ([#2205](https://github.com/cachix/devenv/issues/2205)).
 
 ### Bug Fixes
 
+- `starship.enable` now sets up the Starship prompt in zsh, fish and Nushell, not only in bash. It also no longer changes `STARSHIP_SHELL` in the shell that direnv loads the environment into ([#3010](https://github.com/cachix/devenv/issues/3010)).
 - Updated bundled Nix to 2.36.1, which fixes downloads that could stall and errors when a binary cache is missing store paths.
 - `devenv gc` no longer creates a project lock file or `.devenv` state directory in the current directory ([#3426](https://github.com/cachix/devenv/issues/3426)).
 - Fixed zsh auto-activation opening a devenv shell with no visible output when prompt initialization redirects terminal I/O, as with Powerlevel10k instant prompt ([#3430](https://github.com/cachix/devenv/issues/3430)).

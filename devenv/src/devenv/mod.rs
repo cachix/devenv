@@ -2024,9 +2024,9 @@ impl Devenv {
                 push_shell_fragment(&mut script, &task_messages);
                 push_shell_fragment(&mut script, &dotenv_messages);
                 push_shell_fragment(&mut script, crate::shell_env::CD_INTO_SHELL_CWD);
+                push_shell_fragment(&mut script, BashDialect::INTERACTIVE_HOOK);
                 if self.options.shell_settings.prompt_prefix {
-                    script.push_str(BashDialect.prompt_prefix());
-                    script.push('\n');
+                    push_shell_fragment(&mut script, BashDialect.prompt_prefix());
                 }
                 write_executable_script(&self.devenv_dotfile, &script)
             };

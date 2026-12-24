@@ -204,6 +204,20 @@ rm -f "$_before"
     )
 }
 
+/// Bash snippet that saves the code from the `interactiveShell.<shell>` option
+/// to `path`, where the init files of the target shell source it.
+///
+/// `enterShell` sets `_devenv_interactive_<shell>` to a store path. The variable
+/// is not exported, so it doesn't leak into nested shells or direnv, but also
+/// doesn't survive the `exec` into the target shell. The file is always written,
+/// so that code from a previous configuration is never reused.
+pub(crate) fn save_interactive_hook(shell: &str, path: &Path) -> String {
+    format!(
+        "cat \"${{_devenv_interactive_{shell}:-/dev/null}}\" > \"{}\"",
+        path.to_string_lossy()
+    )
+}
+
 /// Context passed to [`ShellDialect::rcfile_content`] for generating the init script.
 pub struct RcfileContext<'a> {
     /// Path to the devenv environment script to source.
@@ -438,6 +452,137 @@ export DEVENV_RELOAD_TEST_VAR=reload_works
                     format!("{prefix}{user_prompt}"),
                     "{shell}, prompt_prefix={prompt_prefix}"
                 );
+            }
+            let _ = std::fs::remove_dir_all(tmp);
+        }
+    }
+
+    /// Regression test for https://github.com/cachix/devenv/issues/3010
+    ///
+    /// `enterShell` always runs in bash, so anything it sets up for the prompt is
+    /// lost when devenv switches to another shell. `interactiveShell.<shell>` must
+    /// run in the shell that the user ends up in.
+    #[test]
+    fn interactive_hooks_run_in_the_target_shell() {
+        for (shell, code, file) in [
+            ("bash", "PS1='hook> '", None),
+            ("zsh", "PROMPT='hook> '", Some("zsh/interactive.zsh")),
+            (
+                "fish",
+                "function fish_prompt; echo -n 'hook> '; end",
+                Some("interactive.fish"),
+            ),
+            (
+                "nu",
+                "$env.PROMPT_COMMAND = {|| 'hook> '}",
+                Some("nu/interactive.nu"),
+            ),
+        ] {
+            if Command::new(shell).arg("--version").output().is_err() {
+                eprintln!("skipping interactive hook test: {shell} is unavailable");
+                continue;
+            }
+            let tmp = unique_tmp_dir(&format!("{shell}-interactive-hook"));
+            std::fs::write(tmp.join(".bashrc"), "PS1='user> '\n").unwrap();
+            std::fs::write(tmp.join(".zshrc"), "PROMPT='user> '\n").unwrap();
+            let hook = tmp.join("hook");
+            std::fs::write(&hook, code).unwrap();
+            let env_script = tmp.join("env.sh");
+            let dialect = create_dialect(shell);
+            let shell_keybindings = ShellKeybindings::default();
+            let ctx = RcfileContext {
+                env_script_path: &env_script,
+                env_diff_helpers: dialect.env_diff_helpers(),
+                reload_hook: "",
+                // The bash rcfile execs into this instead of the real shell.
+                target_shell_path: Some("true"),
+                init_dir: &tmp,
+                shell_keybindings: &shell_keybindings,
+                prompt_prefix: true,
+            };
+            dialect.write_init_files(&ctx).unwrap();
+            let run = |shell: &str, args: &[&str], script: &str| {
+                let output = Command::new(shell)
+                    .env("HOME", &tmp)
+                    .env("_DEVENV_PATH", std::env::var("PATH").unwrap_or_default())
+                    .env_remove("_DEVENV_REAL_ZDOTDIR")
+                    .env_remove("_DEVENV_HOOK_DIR")
+                    .env_remove("GHOSTTY_RESOURCES_DIR")
+                    .args(args)
+                    .args(["-c", script])
+                    .output()
+                    .unwrap();
+                assert!(
+                    output.status.success(),
+                    "{shell}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                String::from_utf8(output.stdout).unwrap()
+            };
+            let rcfile = dialect.rcfile_content(&ctx);
+            let bash_args = ["--noprofile", "--norc"];
+
+            std::fs::write(
+                &env_script,
+                format!("_devenv_interactive_{shell}={}\n", hook.display()),
+            )
+            .unwrap();
+            let prompt = match shell {
+                "bash" => run(
+                    "bash",
+                    &bash_args,
+                    &format!("{rcfile}\nprintf '%s' \"$PS1\""),
+                ),
+                _ => {
+                    run("bash", &bash_args, &rcfile);
+                    match shell {
+                        "zsh" => run(
+                            "zsh",
+                            &["-f"],
+                            &format!(
+                                "source {:?}\nprintf '%s' \"$PROMPT\"",
+                                tmp.join("zsh/.zshrc")
+                            ),
+                        ),
+                        "fish" => run(
+                            "fish",
+                            &["--no-config"],
+                            &format!("source {:?}; fish_prompt", tmp.join("devenv.fish")),
+                        ),
+                        "nu" => {
+                            let path = tmp.join("nu/config.nu");
+                            // Do not load the real user's config discovered during generation.
+                            let config = std::fs::read_to_string(&path)
+                                .unwrap()
+                                .lines()
+                                .filter(|line| {
+                                    !line.starts_with("source ") || line.contains("interactive.nu")
+                                })
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            std::fs::write(&path, config).unwrap();
+                            run(
+                                "nu",
+                                &["--no-config-file"],
+                                &format!("source {path:?}; print -n (do $env.PROMPT_COMMAND)"),
+                            )
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+            };
+            let expected = if shell == "fish" {
+                "hook> "
+            } else {
+                "(devenv) hook> "
+            };
+            assert_eq!(prompt.trim_end_matches('\n'), expected, "{shell}");
+
+            // Removing the option must not leave the previous code behind.
+            if let Some(file) = file {
+                std::fs::write(&env_script, "").unwrap();
+                run("bash", &bash_args, &rcfile);
+                assert_eq!(std::fs::read_to_string(tmp.join(file)).unwrap(), "");
             }
             let _ = std::fs::remove_dir_all(tmp);
         }
