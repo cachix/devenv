@@ -11,6 +11,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 pub mod backend;
+mod drv_cache;
+pub mod relocate;
 pub use backend::{NixCBackend, ProjectRoot};
 
 pub mod cnix_store;
