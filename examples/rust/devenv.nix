@@ -8,6 +8,7 @@
 let
   # Test the crate2nix import functionality
   myapp = config.languages.rust.import ./app { };
+  workspaceApp = config.languages.rust.import ./workspace { workspaceMember = "workspace-app"; };
 in
 {
   languages.rust = {
@@ -29,7 +30,7 @@ in
 
   # Expose the package as an output for testing
   outputs = {
-    inherit myapp;
+    inherit myapp workspaceApp;
   };
 
   git-hooks.hooks = {
