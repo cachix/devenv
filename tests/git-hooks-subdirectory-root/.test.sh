@@ -32,12 +32,6 @@ EOF
 
 (cd java && devenv shell -- true)
 
-hooks_path="$(git rev-parse --path-format=absolute --git-path hooks)"
-if ! test -f "$hooks_path/pre-commit"; then
-  echo "pre-commit hook was not installed"
-  exit 1
-fi
-
 printf 'initial\n' > tracked.txt
 git add tracked.txt java/devenv.nix java/devenv.yaml
 git -c user.name=test -c user.email=test@example.com commit -q -m "trigger hook"

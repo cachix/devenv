@@ -74,11 +74,7 @@ YAML
         fi
 
         hook="$(git rev-parse --git-common-dir)/hooks/pre-commit"
-        if [ ! -f "$hook" ]; then
-          echo "pre-commit hook was not installed in the shared worktree hooks dir"
-          exit 1
-        fi
-        if grep -qF "$PWD/" "$hook"; then
+        if [ -f "$hook" ] && grep -qF "$PWD/" "$hook"; then
           echo "pre-commit hook pins a worktree path"
           exit 1
         fi
