@@ -81,6 +81,8 @@ pub struct JobStatus {
     pub restart_count: usize,
     /// Exit result for the most recently settled child, if one has exited.
     pub exit_status: Option<ExitStatus>,
+    /// A failed child has not yet been followed by readiness or a clean exit.
+    pub unresolved_failure: bool,
 }
 
 impl JobStatus {
@@ -107,6 +109,7 @@ pub struct SupervisorState {
     startup_deadline: Option<Instant>,
     phase: SupervisorPhase,
     last_exit_status: Option<ExitStatus>,
+    unresolved_failure: bool,
 
     watchdog_timeout: Option<Duration>,
     watchdog_require_ready: bool,
@@ -155,6 +158,7 @@ impl SupervisorState {
             startup_deadline: startup_timeout.map(|d: Duration| now + d),
             phase: SupervisorPhase::Starting,
             last_exit_status: None,
+            unresolved_failure: false,
             watchdog_timeout,
             watchdog_require_ready,
             restart_policy,
@@ -193,6 +197,7 @@ impl SupervisorState {
                     self.watchdog_deadline = Some(now + timeout);
                 }
                 self.phase = SupervisorPhase::Ready;
+                self.unresolved_failure = false;
                 Action::None
             }
             Event::WatchdogPing => {
@@ -202,6 +207,7 @@ impl SupervisorState {
                     if !self.watchdog_require_ready {
                         self.watchdog_armed = true;
                         self.phase = SupervisorPhase::Ready;
+                        self.unresolved_failure = false;
                     }
                 }
                 Action::None
@@ -219,6 +225,7 @@ impl SupervisorState {
             }
             Event::ProcessExit { status } => {
                 self.last_exit_status = Some(status);
+                self.unresolved_failure = status == ExitStatus::Failure;
                 let should_restart = match self.restart_policy {
                     RestartPolicy::Never => false,
                     RestartPolicy::Always => true,
@@ -238,6 +245,7 @@ impl SupervisorState {
     /// Reset after an explicit restart, including its restart budget.
     pub fn reset_for_explicit_restart(&mut self, now: Instant) {
         self.restart_timestamps.clear();
+        self.unresolved_failure = false;
         self.restart_count = 0;
         self.watchdog_armed = false;
         self.watchdog_deadline = None;
@@ -291,6 +299,7 @@ impl SupervisorState {
             phase: self.phase,
             restart_count: self.restart_count,
             exit_status: self.last_exit_status,
+            unresolved_failure: self.unresolved_failure,
         }
     }
 
@@ -1336,6 +1345,10 @@ mod tests {
         assert_eq!(status.restart_count, 1);
         assert_eq!(status.exit_status, None);
         assert!(!status.is_ready());
+        assert!(status.unresolved_failure);
+
+        let _ = state.on_event(Event::Ready, t);
+        assert!(!state.status().unresolved_failure);
     }
 
     #[test]

@@ -306,6 +306,28 @@ impl Tasks {
         self.notify_finished.notified()
     }
 
+    /// Check for failed children still being cleaned up or restarted. After
+    /// teardown these jobs look like normal stops, so sample them before down.
+    pub async fn has_unresolved_process_failure(&self) -> bool {
+        let scheduled: HashSet<_> = self.tasks_order.iter().copied().collect();
+        for index in &self.tasks_order {
+            let task = self.graph[*index].read().await;
+            if task.task.r#type != TaskType::Process || self.is_soft_failure(index, &scheduled) {
+                continue;
+            }
+            let name = crate::types::process_name(&task.task.name);
+            if self
+                .process_runner
+                .job_state(name)
+                .await
+                .is_some_and(|s| s.unresolved_failure)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Get the current task completion status
     pub async fn get_completion_status(&self) -> TasksStatus {
         let mut status = TasksStatus::new();

@@ -1713,6 +1713,7 @@ impl ProcessRunner {
             phase: initial_phase(config),
             restart_count: 0,
             exit_status: None,
+            unresolved_failure: false,
         };
         let (status_tx, status_rx) = tokio::sync::watch::channel(initial_status);
 
@@ -2069,6 +2070,7 @@ impl ProcessRunner {
                     phase: initial_phase(&handle.resources.config),
                     restart_count: 0,
                     exit_status: None,
+                    unresolved_failure: false,
                 });
             let (cmd_tx, cmd_rx) = mpsc::channel(8);
             handle.supervisor_task = crate::supervisor::spawn_supervisor(
