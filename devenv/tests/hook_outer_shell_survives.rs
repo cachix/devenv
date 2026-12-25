@@ -35,6 +35,7 @@ fn have(shell: &str) -> bool {
 fn fake_project() -> tempfile::TempDir {
     let tmp = tempfile::tempdir().unwrap();
     fs::create_dir_all(tmp.path().join(".devenv")).unwrap();
+    fs::write(tmp.path().join("devenv.nix"), "{}").unwrap();
     tmp
 }
 
@@ -487,6 +488,46 @@ esac
 }
 
 #[test]
+fn fish_skips_empty_directories_but_rechecks_markers_and_bindings() {
+    if !have("fish") {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let child = tmp.path().join("child");
+    fs::create_dir(&child).unwrap();
+    let (shim, calls) = devenv_shim();
+    let script = format!(
+        r#"set -e DEVENV_ROOT; set -e _DEVENV_HOOK_DIR
+set -gx DEVENV_HOME {root:?}
+{bin} hook fish | source
+{path}
+builtin cd {child:?}
+emit fish_prompt
+emit fish_prompt
+test -e {calls:?}; and exit 1
+touch ../devenv.nix
+emit fish_prompt
+test -e {calls:?}; or exit 2
+rm ../devenv.nix {calls:?}
+echo '{{"path":"/elsewhere"}}' >../allowed
+emit fish_prompt
+test -e {calls:?}; and exit 3
+echo '{{"path":"/elsewhere","from":"github:example/demo"}}' >../allowed
+emit fish_prompt"#,
+        root = tmp.path(),
+        bin = devenv_bin(),
+        path = fish_path_override(shim.path()),
+    );
+    let out = run("fish", &script);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(fs::read_to_string(calls).unwrap(), "hook-should-activate\n");
+}
+
+#[test]
 fn fish_activation_skips_if_already_active() {
     // `_devenv_hook_activate` is the final guard before spawning. It must
     // notice an existing environment and avoid stacking a redundant devenv
@@ -794,6 +835,8 @@ fn activates_sibling_without_waiting_for_the_next_prompt() {
         let project_b = parent.path().join("project-b");
         fs::create_dir_all(project_a.join(".devenv")).unwrap();
         fs::create_dir_all(project_b.join(".devenv")).unwrap();
+        fs::write(project_a.join("devenv.nix"), "{}").unwrap();
+        fs::write(project_b.join("devenv.nix"), "{}").unwrap();
         let hook_dir = tempfile::tempdir().unwrap();
         let hook = generated_hook(shell, &[], hook_dir.path());
         let (shim_dir, calls) = sibling_activation_shim(&project_a, &project_b);
