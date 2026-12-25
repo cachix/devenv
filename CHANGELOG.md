@@ -17,6 +17,7 @@
 
 ### Bug Fixes
 
+- Fixed `devenv machines` failing with `bash: -o: command not found` when the `nix` on `PATH` is Lix ([#3405](https://github.com/cachix/devenv/issues/3405)).
 - Fixed concurrent projects claiming the same port while a service waits for its startup dependencies in `devenv up`, `devenv test`, or `devenv tasks run`.
 - Updated bundled Nix to 2.36.1, which fixes downloads that could stall and errors when a binary cache is missing store paths.
 - SecretSpec `as_path` files now stay available while detached processes run under external managers such as
