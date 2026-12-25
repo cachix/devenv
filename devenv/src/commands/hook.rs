@@ -27,9 +27,9 @@ const HOOK_NU: &str = include_str!(concat!(env!("OUT_DIR"), "/hook.nu"));
 
 /// The hook script template for `shell`.
 ///
-/// The hook runs `devenv hook-should-activate` on every prompt — cheap with the
-/// static binary — so there's no per-directory activation cache to invalidate;
-/// `devenv allow`/`revoke` take effect on the next prompt automatically.
+/// Hooks recheck activation on each prompt so `devenv allow` and `devenv revoke`
+/// take effect without a directory change. Fish skips the CLI when it can
+/// rule out both a local project and an out-of-tree binding.
 fn hook_template(shell: &HookShell) -> &'static str {
     match shell {
         HookShell::Bash => HOOK_BASH,
@@ -455,8 +455,7 @@ mod tests {
 
     #[test]
     fn test_hook_script_runs_should_activate() {
-        // The hook calls `hook-should-activate` every prompt; there's no trust-DB
-        // path baked into the script anymore (no caching to invalidate).
+        // The CLI makes the final activation decision for every shell.
         for shell in [
             HookShell::Bash,
             HookShell::Zsh,
