@@ -39,6 +39,7 @@ pub struct DevenvShellBuilder {
     pub task_messages: Vec<String>,
     pub shell: String,
     pub prompt_prefix: bool,
+    pub project_history: bool,
     /// Absolute path to the shell binary from the login-shell database
     /// (`getpwuid`). When present and the path exists, used directly instead
     /// of `resolve_shell_path` so stripped environments still find the shell.
@@ -148,6 +149,7 @@ impl DevenvShellBuilder {
             init_dir: &self.dotfile,
             shell_keybindings: &self.shell_keybindings,
             prompt_prefix: self.prompt_prefix,
+            project_history: self.project_history,
         };
 
         dialect

@@ -257,6 +257,8 @@ pub struct ShellSettings {
     pub profiles: Vec<String>,
     pub reload: bool,
     pub prompt_prefix: bool,
+    /// Keep interactive shell history in a per-project file.
+    pub project_history: bool,
     /// The shell dialect name (e.g. "zsh", "bash").
     pub shell: String,
     /// The absolute path to the shell binary when known from the login-shell
@@ -273,6 +275,7 @@ impl Default for ShellSettings {
             profiles: Vec::new(),
             reload: true,
             prompt_prefix: true,
+            project_history: false,
             shell: "bash".to_string(),
             shell_path: None,
         }
@@ -395,6 +398,7 @@ impl ShellSettings {
             profiles,
             reload,
             prompt_prefix: config.prompt_prefix.unwrap_or(true),
+            project_history: config.project_history.unwrap_or(false),
             shell,
             shell_path,
         }
@@ -758,6 +762,18 @@ mod tests {
             };
             let settings = ShellSettings::resolve(ShellOptions::default(), &config);
             assert_eq!(settings.prompt_prefix, prompt_prefix.unwrap_or(true));
+        }
+    }
+
+    #[test]
+    fn shell_settings_project_history_defaults_to_false_and_respects_config() {
+        for project_history in [None, Some(false), Some(true)] {
+            let config = Config {
+                project_history,
+                ..Default::default()
+            };
+            let settings = ShellSettings::resolve(ShellOptions::default(), &config);
+            assert_eq!(settings.project_history, project_history.unwrap_or(false));
         }
     }
 

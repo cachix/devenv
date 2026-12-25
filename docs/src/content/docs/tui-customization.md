@@ -314,6 +314,17 @@ shell:
 A project's `prompt_prefix` setting in `devenv.yaml` or `devenv.local.yaml` takes precedence.
 Changes take effect when you start a new shell.
 
+`shell.project_history` keeps the command history of interactive shells in each project instead of
+your global history and defaults to `false`. See [Shell history](/basics/#shell-history) for where each shell stores it:
+
+```yaml
+version: 1
+shell:
+  project_history: true
+```
+
+A project's `project_history` setting in `devenv.yaml` or `devenv.local.yaml` takes precedence.
+
 ### Shell keybindings
 
 `shell.keybindings` controls shortcuts claimed inside an interactive `devenv shell`. Each action accepts a list of single key chords. Omit an action to keep its default. Set it to `[]` to release every shortcut for that action.

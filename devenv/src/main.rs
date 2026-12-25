@@ -520,12 +520,13 @@ fn prepare_command(mut cli: Cli, invocation: &Invocation) -> Result<PreparedComm
 
     let terminal_interactive = terminal::can_use_stdin_interactively();
     let shell_interactive = matches!(&command, Commands::Shell { cmd: None, .. });
-    let (tui_preferences, shell_keybindings, user_prompt_prefix) = load_user_preferences(
-        tui_allowed,
-        shell_interactive,
-        terminal_interactive,
-        user_config_path.as_deref(),
-    )?;
+    let (tui_preferences, shell_keybindings, user_prompt_prefix, user_project_history) =
+        load_user_preferences(
+            tui_allowed,
+            shell_interactive,
+            terminal_interactive,
+            user_config_path.as_deref(),
+        )?;
     let mut frontend = FrontendOptions {
         tui_allowed,
         tui_preferences: Arc::new(tui_preferences),
@@ -592,6 +593,7 @@ fn prepare_command(mut cli: Cli, invocation: &Invocation) -> Result<PreparedComm
         invocation.shell_hint.as_deref(),
     );
     shell_settings.prompt_prefix = config.prompt_prefix.unwrap_or(user_prompt_prefix);
+    shell_settings.project_history = config.project_history.unwrap_or(user_project_history);
     frontend.tui_context = Arc::new(devenv_tui::TuiRunContext {
         profiles: shell_settings.profiles.clone(),
         project_root: project_root.or_else(|| env::current_dir().ok()),
@@ -684,16 +686,23 @@ fn load_user_preferences(
     devenv_tui::TuiPreferences,
     devenv_shell::keybindings::ShellKeybindings,
     bool,
+    bool,
 )> {
     if terminal_interactive && (tui_allowed || shell_interactive) {
         let config = devenv::user_config::load(path)?;
         let shell_keybindings = config.shell.resolve()?;
-        Ok((config.tui, shell_keybindings, config.shell.prompt_prefix))
+        Ok((
+            config.tui,
+            shell_keybindings,
+            config.shell.prompt_prefix,
+            config.shell.project_history,
+        ))
     } else {
         Ok((
             devenv_tui::TuiPreferences::default(),
             devenv_shell::keybindings::ShellKeybindings::default(),
             true,
+            false,
         ))
     }
 }
@@ -1163,6 +1172,7 @@ async fn run_backend(
         let shell = devenv.options().shell_settings.shell.clone();
         let shell_path = devenv.options().shell_settings.shell_path.clone();
         let prompt_prefix = devenv.options().shell_settings.prompt_prefix;
+        let project_history = devenv.options().shell_settings.project_history;
         let shell_cwd = devenv.shell_cwd().map(Path::to_path_buf);
         let (task_exports, task_messages) = devenv.run_enter_shell_tasks(None, verbosity).await?;
         // Load dotenv after enterShell tasks so a task that creates or updates the
@@ -1182,6 +1192,7 @@ async fn run_backend(
             shell,
             shell_path,
             prompt_prefix,
+            project_history,
             dotfile,
             task_exports,
             task_messages,
@@ -1769,6 +1780,7 @@ struct ReloadShellArgs {
     shell: String,
     shell_path: Option<std::path::PathBuf>,
     prompt_prefix: bool,
+    project_history: bool,
     dotfile: std::path::PathBuf,
     task_exports: BTreeMap<String, String>,
     task_messages: Vec<String>,
@@ -1800,6 +1812,7 @@ async fn run_reload_shell(args: ReloadShellArgs) -> Result<Option<u32>> {
         shell,
         shell_path,
         prompt_prefix,
+        project_history,
         dotfile,
         task_exports,
         task_messages,
@@ -1826,6 +1839,7 @@ async fn run_reload_shell(args: ReloadShellArgs) -> Result<Option<u32>> {
         shell,
         shell_path,
         prompt_prefix,
+        project_history,
         shell_cwd,
         shell_keybindings,
     };

@@ -6,6 +6,21 @@ use std::path::{Path, PathBuf};
 /// Bash shell dialect implementation.
 pub struct BashDialect;
 
+impl BashDialect {
+    /// Point `HISTFILE` at the project's history file.
+    ///
+    /// Must run after the user's `~/.bashrc`, which commonly sets `HISTFILE`
+    /// itself. Bash reads and writes the file named by `HISTFILE` once
+    /// initialization finishes, so setting it here is enough.
+    pub fn project_history(&self, init_dir: &Path) -> String {
+        let path = super::project_history_file(init_dir, self.name());
+        format!(
+            "\n# Keep this project's command history in its own file.\nHISTFILE={}\n",
+            shell_escape::escape(Cow::Owned(path.to_string_lossy().into_owned()))
+        )
+    }
+}
+
 impl ShellDialect for BashDialect {
     fn name(&self) -> &str {
         "bash"
@@ -100,7 +115,7 @@ fi
 
 # Set devenv prompt prefix after the user's prompt configuration.
 {prompt_prefix}
-
+{project_history}
 # Re-enable history after init
 set -o history
 "#,
@@ -111,6 +126,11 @@ set -o history
                 self.prompt_prefix()
             } else {
                 ""
+            },
+            project_history = if ctx.project_history {
+                self.project_history(ctx.init_dir)
+            } else {
+                String::new()
             },
         )
     }

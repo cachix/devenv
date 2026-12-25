@@ -219,6 +219,33 @@ pub struct RcfileContext<'a> {
     pub shell_keybindings: &'a ShellKeybindings,
     /// Whether to add the devenv prompt prefix.
     pub prompt_prefix: bool,
+    /// Whether to keep interactive command history in a per-project file
+    /// under `init_dir` instead of the user's global history.
+    pub project_history: bool,
+}
+
+/// Path of the per-project history file for `shell` (e.g. `.devenv/bash_history`).
+/// For Nushell this is a directory that holds the history file.
+///
+/// Each shell gets its own file because their history formats differ.
+pub fn project_history_file(init_dir: &Path, shell: &str) -> PathBuf {
+    init_dir.join(format!("{shell}_history"))
+}
+
+/// Fish history session name for the project that owns `init_dir`.
+///
+/// Fish only accepts a session name in `fish_history` (letters, digits and
+/// underscores) and keeps the file in its own data directory as
+/// `<name>_history`, so derive a stable name from the project's init directory.
+/// FNV-1a is used because, unlike `DefaultHasher`, its output never changes
+/// between Rust releases, which would otherwise orphan the history.
+pub fn fish_history_session(init_dir: &Path) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in init_dir.as_os_str().as_encoded_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("devenv_{hash:016x}")
 }
 
 #[cfg(test)]
@@ -373,6 +400,7 @@ export DEVENV_RELOAD_TEST_VAR=reload_works
                     init_dir: &tmp,
                     shell_keybindings: &shell_keybindings,
                     prompt_prefix,
+                    project_history: false,
                 };
                 dialect.write_init_files(&ctx).unwrap();
                 let script = match shell {
@@ -458,6 +486,7 @@ export DEVENV_RELOAD_TEST_VAR=reload_works
             init_dir: &tmp,
             shell_keybindings: &shell_keybindings,
             prompt_prefix: false,
+            project_history: false,
         };
         FishDialect.write_init_files(&ctx).unwrap();
         let script = format!(
@@ -565,6 +594,7 @@ export DEVENV_RELOAD_TEST_VAR=reload_works
             init_dir: &tmp,
             shell_keybindings: &shell_keybindings,
             prompt_prefix: true,
+            project_history: false,
         };
         NushellDialect.write_init_files(&ctx).unwrap();
         let config = std::fs::read_to_string(tmp.join("nu/config.nu")).unwrap();
@@ -609,6 +639,7 @@ export DEVENV_RELOAD_TEST_VAR=reload_works
             init_dir: &tmp,
             shell_keybindings: &shell_keybindings,
             prompt_prefix: false,
+            project_history: false,
         };
         NushellDialect.write_init_files(&ctx).unwrap();
         let config_nu = tmp.join("nu/config.nu");
@@ -678,6 +709,7 @@ export DEVENV_RELOAD_TEST_VAR=reload_works
             init_dir: &tmp,
             shell_keybindings: &shell_keybindings,
             prompt_prefix: true,
+            project_history: false,
         };
         let rcfile_path = tmp.join("rcfile.sh");
         std::fs::write(&rcfile_path, BashDialect.rcfile_content(&ctx)).unwrap();
@@ -743,6 +775,7 @@ export DEVENV_RELOAD_TEST_VAR=reload_works
             init_dir: &init_dir,
             shell_keybindings: &shell_keybindings,
             prompt_prefix: true,
+            project_history: false,
         };
         ZshDialect.write_init_files(&ctx).unwrap();
         let zsh_dir = init_dir.join("zsh");
@@ -800,6 +833,7 @@ export DEVENV_RELOAD_TEST_VAR=reload_works
             init_dir: &init_dir,
             shell_keybindings: &shell_keybindings,
             prompt_prefix: true,
+            project_history: false,
         };
         FishDialect.write_init_files(&ctx).unwrap();
         let devenv_fish = init_dir.join("devenv.fish");
@@ -859,6 +893,7 @@ export DEVENV_RELOAD_TEST_VAR=reload_works
             init_dir: &init_dir,
             shell_keybindings: &shell_keybindings,
             prompt_prefix: true,
+            project_history: false,
         };
         NushellDialect.write_init_files(&ctx).unwrap();
         let config_nu = init_dir.join("nu").join("config.nu");
@@ -951,6 +986,7 @@ export DEVENV_RELOAD_TEST_VAR=reload_works
                 init_dir: &tmp,
                 shell_keybindings: &shell_keybindings,
                 prompt_prefix: false,
+                project_history: false,
             };
 
             NushellDialect.write_init_files(&ctx).unwrap();
@@ -1003,5 +1039,273 @@ export DEVENV_RELOAD_TEST_VAR=reload_works
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "from_a");
         assert!(!reload_a.exists(), "shell A's reload file was not used");
         let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    /// Write an executable wrapper that runs `shell` with `args` prepended,
+    /// so tests can skip system-wide startup files of the real shell.
+    fn shell_wrapper(dir: &Path, shell: &str, args: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(format!("{shell}-wrapper"));
+        std::fs::write(&path, format!("#!/bin/sh\nexec {shell} {args} \"$@\"\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    /// Run an interactive shell through the generated rcfile, the way
+    /// `devenv shell` launches it, feeding `input` on stdin.
+    fn run_interactive_shell(
+        dialect: &dyn ShellDialect,
+        ctx: &RcfileContext,
+        home: &Path,
+        input: &str,
+    ) -> std::process::Output {
+        use std::io::Write;
+        dialect.write_init_files(ctx).unwrap();
+        let rcfile = ctx.init_dir.join("shell-rcfile.sh");
+        std::fs::write(&rcfile, dialect.rcfile_content(ctx)).unwrap();
+        let mut child = Command::new("bash")
+            .args(["--noprofile", "--rcfile"])
+            .arg(&rcfile)
+            .arg("-i")
+            .env("HOME", home)
+            .env_remove("HISTFILE")
+            .env_remove("ZDOTDIR")
+            .env_remove("_DEVENV_REAL_ZDOTDIR")
+            .env_remove("_DEVENV_HOOK_DIR")
+            .env_remove("GHOSTTY_RESOURCES_DIR")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    }
+
+    /// With `project_history`, commands typed in an interactive bash or zsh
+    /// session are saved to the project's own history file, even when the
+    /// user's rc file names its own, and the next session in the project
+    /// recalls them. Without it, the user's history file is used.
+    #[test]
+    fn project_history_keeps_commands_out_of_user_history() {
+        const MARKER: &str = "devenv-project-history-marker";
+        for shell in ["bash", "zsh"] {
+            if Command::new(shell).arg("--version").output().is_err() {
+                eprintln!("skipping project history test: {shell} is unavailable");
+                continue;
+            }
+            for project_history in [true, false] {
+                let tmp = unique_tmp_dir(&format!("{shell}-history-{project_history}"));
+                let home = tmp.join("home");
+                std::fs::create_dir_all(&home).unwrap();
+                let user_history = home.join("user_history");
+                std::fs::write(home.join(".bashrc"), format!("HISTFILE={user_history:?}\n"))
+                    .unwrap();
+                std::fs::write(
+                    home.join(".zshrc"),
+                    format!("HISTFILE={user_history:?}\nHISTSIZE=100\nSAVEHIST=100\n"),
+                )
+                .unwrap();
+                // Skip system-wide zsh startup files, which may prompt (compinit).
+                let target = (shell == "zsh").then(|| shell_wrapper(&tmp, shell, "-d"));
+                let target = target.as_ref().map(|p| p.to_string_lossy().into_owned());
+                let dialect = create_dialect(shell);
+                let shell_keybindings = ShellKeybindings::default();
+                let ctx = RcfileContext {
+                    env_script_path: Path::new("/dev/null"),
+                    env_diff_helpers: dialect.env_diff_helpers(),
+                    reload_hook: "",
+                    target_shell_path: target.as_deref(),
+                    init_dir: &tmp,
+                    shell_keybindings: &shell_keybindings,
+                    prompt_prefix: false,
+                    project_history,
+                };
+                let project_file = project_history_file(&tmp, shell);
+
+                let output = run_interactive_shell(
+                    dialect.as_ref(),
+                    &ctx,
+                    &home,
+                    &format!("echo {MARKER}\nexit\n"),
+                );
+                assert!(
+                    output.status.success(),
+                    "{shell}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                let read = |path: &Path| std::fs::read_to_string(path).unwrap_or_default();
+                let (used, unused) = if project_history {
+                    (&project_file, &user_history)
+                } else {
+                    (&user_history, &project_file)
+                };
+                assert!(
+                    read(used).contains(MARKER),
+                    "{shell}, project_history={project_history}: {used:?} lacks the command\nstderr: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                assert!(
+                    !read(unused).contains(MARKER),
+                    "{shell}, project_history={project_history}: {unused:?} has the command"
+                );
+
+                if project_history {
+                    let list = if shell == "zsh" { "fc -l 1" } else { "history" };
+                    let output = run_interactive_shell(
+                        dialect.as_ref(),
+                        &ctx,
+                        &home,
+                        &format!("{list}\nexit\n"),
+                    );
+                    assert!(
+                        String::from_utf8_lossy(&output.stdout).contains(MARKER),
+                        "{shell}: second session does not recall the command\nstdout: {}\nstderr: {}",
+                        String::from_utf8_lossy(&output.stdout),
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                }
+                let _ = std::fs::remove_dir_all(tmp);
+            }
+        }
+    }
+
+    /// Nushell has no way to run its REPL without a terminal, so check that
+    /// the generated config points `history.path` at the project directory on
+    /// versions that support it and leaves older versions alone.
+    #[test]
+    fn nushell_project_history_sets_history_path() {
+        if Command::new("nu").arg("--version").output().is_err() {
+            return;
+        }
+        for project_history in [true, false] {
+            let tmp = unique_tmp_dir(&format!("nu-history-{project_history}"));
+            let shell_keybindings = ShellKeybindings::default();
+            let ctx = RcfileContext {
+                env_script_path: Path::new("/dev/null"),
+                env_diff_helpers: "",
+                reload_hook: "",
+                target_shell_path: None,
+                init_dir: &tmp,
+                shell_keybindings: &shell_keybindings,
+                prompt_prefix: false,
+                project_history,
+            };
+            NushellDialect.write_init_files(&ctx).unwrap();
+            let path = tmp.join("nu/config.nu");
+            // Do not load the real user's config discovered during generation.
+            let config = std::fs::read_to_string(&path)
+                .unwrap()
+                .lines()
+                .filter(|line| !line.starts_with("source "))
+                .collect::<Vec<_>>()
+                .join("\n");
+            std::fs::write(&path, config).unwrap();
+            let script = format!(
+                r#"source {path:?}; if "path" in ($env.config.history | columns) {{ print -n $env.config.history.path }} else {{ print -n unsupported }}"#
+            );
+            let output = Command::new("nu")
+                .args(["--no-config-file", "-c", &script])
+                .env("_DEVENV_PATH", std::env::var("PATH").unwrap_or_default())
+                .env_remove("_DEVENV_HOOK_DIR")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let history_dir = project_history_file(&tmp, "nu");
+            if stdout != "unsupported" {
+                if project_history {
+                    assert_eq!(stdout, history_dir.to_string_lossy());
+                    assert!(history_dir.is_dir());
+                } else {
+                    assert_eq!(stdout, "");
+                }
+            }
+            let _ = std::fs::remove_dir_all(tmp);
+        }
+    }
+
+    /// Fish does not save history for commands read from a pipe, so record a
+    /// command with `history append` after loading the generated init file
+    /// and check which history session file receives it.
+    #[test]
+    fn fish_project_history_uses_project_session() {
+        const MARKER: &str = "echo devenv-project-history-marker";
+        if Command::new("fish").arg("--version").output().is_err() {
+            return;
+        }
+        for project_history in [true, false] {
+            let tmp = unique_tmp_dir(&format!("fish-history-{project_history}"));
+            let data_home = tmp.join("data");
+            std::fs::create_dir_all(&data_home).unwrap();
+            let shell_keybindings = ShellKeybindings::default();
+            let ctx = RcfileContext {
+                env_script_path: Path::new("/dev/null"),
+                env_diff_helpers: "",
+                reload_hook: "",
+                target_shell_path: None,
+                init_dir: &tmp,
+                shell_keybindings: &shell_keybindings,
+                prompt_prefix: false,
+                project_history,
+            };
+            FishDialect.write_init_files(&ctx).unwrap();
+            let script = format!(
+                "source {:?}; history append -- '{MARKER}'; history save",
+                tmp.join("devenv.fish")
+            );
+            let output = Command::new("fish")
+                .args(["--no-config", "-c", &script])
+                .env("XDG_DATA_HOME", &data_home)
+                .env("_DEVENV_PATH", std::env::var("PATH").unwrap_or_default())
+                .env_remove("_DEVENV_HOOK_DIR")
+                // Non-interactive fish keeps no history unless a session is
+                // named; use the default session of interactive shells.
+                .env("fish_history", "fish")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let project_file =
+                data_home.join(format!("fish/{}_history", fish_history_session(&tmp)));
+            let user_file = data_home.join("fish/fish_history");
+            let read = |path: &Path| std::fs::read_to_string(path).unwrap_or_default();
+            let (used, unused) = if project_history {
+                (&project_file, &user_file)
+            } else {
+                (&user_file, &project_file)
+            };
+            assert!(read(used).contains(MARKER), "{used:?} lacks the command");
+            assert!(!read(unused).contains(MARKER), "{unused:?} has the command");
+
+            let _ = std::fs::remove_dir_all(tmp);
+        }
+    }
+
+    #[test]
+    fn fish_history_session_is_a_stable_valid_name() {
+        let name = fish_history_session(Path::new("/home/user/project/.devenv"));
+        assert_eq!(
+            name,
+            fish_history_session(Path::new("/home/user/project/.devenv"))
+        );
+        assert_ne!(
+            name,
+            fish_history_session(Path::new("/home/user/other/.devenv"))
+        );
+        assert!(name.starts_with("devenv_"));
+        assert!(name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
     }
 }

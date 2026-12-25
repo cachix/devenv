@@ -208,6 +208,18 @@ end
             "__devenv_reload_apply\n        __devenv_restore_path"
         };
 
+        // Fish has no history file path setting, only a session name; it keeps
+        // the file in its data directory. Changing `fish_history` switches the
+        // running shell over to that session.
+        let project_history = if ctx.project_history {
+            format!(
+                "\n# Keep this project's command history in its own fish history session.\nset -g fish_history {}\n",
+                super::fish_history_session(ctx.init_dir)
+            )
+        } else {
+            String::new()
+        };
+
         let config_fish_content = format!(
             r#"# devenv fish init
 
@@ -232,7 +244,7 @@ end
 # Restore devenv PATH after user config may have modified it.
 # _DEVENV_PATH is a colon-separated string from bash; split into fish list.
 set -gx PATH (string split ":" -- $_DEVENV_PATH)
-
+{project_history}
 # Wrap fish_prompt for devenv reload hooks and prompt prefix.
 if functions -q fish_prompt
     functions -c fish_prompt __devenv_user_fish_prompt
@@ -251,6 +263,7 @@ end
 {reload_hook}
 "#,
             reload_hook = reload_hook,
+            project_history = project_history,
             prompt_calls = prompt_calls,
             prompt_prefix = if ctx.prompt_prefix { "(devenv) " } else { "" },
         );

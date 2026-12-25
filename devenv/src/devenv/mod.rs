@@ -2007,6 +2007,7 @@ impl Devenv {
                     init_dir: &self.devenv_dotfile,
                     shell_keybindings: &shell_keybindings,
                     prompt_prefix: self.options.shell_settings.prompt_prefix,
+                    project_history: self.options.shell_settings.project_history,
                 };
 
                 let rcfile_content = dialect.rcfile_content(&rcfile_ctx);
@@ -2027,6 +2028,9 @@ impl Devenv {
                 if self.options.shell_settings.prompt_prefix {
                     script.push_str(BashDialect.prompt_prefix());
                     script.push('\n');
+                }
+                if self.options.shell_settings.project_history {
+                    script.push_str(&BashDialect.project_history(&self.devenv_dotfile));
                 }
                 write_executable_script(&self.devenv_dotfile, &script)
             };
