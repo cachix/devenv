@@ -84,10 +84,7 @@
             # Exposes the component scope so we can rebuild the Nix C/C++
             # libraries below. `overlays.default` only sets `nix`.
             (final: _prev: {
-              nixComponents2 = import ./nix/nix-components.nix {
-                inherit (inputs) nix;
-                pkgs = final;
-              };
+              nixComponents2 = inputs.nix.lib.makeComponents { pkgs = final; };
             })
             (final: prev: {
               # Cachix is a runtime executable, including for static devenv builds.
