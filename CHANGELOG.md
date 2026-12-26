@@ -17,6 +17,7 @@
 
 ### Bug Fixes
 
+- Fixed Cachix setup opening already-configured `nix.conf` substituters in-process, avoiding spurious download warnings for daemon-only private caches and duplicate substituter warnings ([#3439](https://github.com/cachix/devenv/issues/3439)).
 - Fixed concurrent projects claiming the same port while a service waits for its startup dependencies in `devenv up`, `devenv test`, or `devenv tasks run`.
 - Updated bundled Nix to 2.36.1, which fixes downloads that could stall and errors when a binary cache is missing store paths.
 - SecretSpec `as_path` files now stay available while detached processes run under external managers such as
