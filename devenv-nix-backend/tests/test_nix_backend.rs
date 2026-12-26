@@ -683,6 +683,22 @@ async fn assert_invalidate_picks_up_change(
 }
 
 #[nix_test]
+async fn test_purity_survives_evaluator_replacement() {
+    let env = TestEnv::new().await;
+    env.backend.invalidate_eval_state().expect("invalidate");
+
+    let mut guard = env.backend.eval_state_handle().lock().unwrap();
+    let state = guard.as_mut().expect("replacement evaluator");
+    let value = state
+        .eval_from_string(
+            r#"!(builtins ? currentSystem) && builtins.getEnv "NIXPKGS_CONFIG" != """#,
+            ".",
+        )
+        .expect("evaluate purity probe");
+    assert!(state.require_bool(&value).unwrap());
+}
+
+#[nix_test]
 async fn test_dev_env_after_invalidate() {
     let env = TestEnv::builder()
         .nix(r#"{ pkgs, ... }: { env.TEST_RELOAD_VAR = "version1"; }"#)

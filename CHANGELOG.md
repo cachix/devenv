@@ -17,6 +17,7 @@
 
 ### Bug Fixes
 
+- Restored pure evaluation by default and with `--no-impure`. Projects that need `builtins.getEnv`, `builtins.currentSystem` or `builtins.currentTime` can set `impure: true` in `devenv.yaml` ([#3457](https://github.com/cachix/devenv/issues/3457)).
 - Fixed concurrent projects claiming the same port while a service waits for its startup dependencies in `devenv up`, `devenv test`, or `devenv tasks run`.
 - Updated bundled Nix to 2.36.1, which fixes downloads that could stall and errors when a binary cache is missing store paths.
 - SecretSpec `as_path` files now stay available while detached processes run under external managers such as
