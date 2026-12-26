@@ -18,7 +18,12 @@
 ### Bug Fixes
 
 - Fixed Cachix setup opening already-configured `nix.conf` substituters in-process, avoiding spurious download warnings for daemon-only private caches and duplicate substituter warnings ([#3439](https://github.com/cachix/devenv/issues/3439)).
+- Fixed concurrent projects claiming the same port while a service waits for its startup dependencies in `devenv up`, `devenv test`, or `devenv tasks run`.
 - Updated bundled Nix to 2.36.1, which fixes downloads that could stall and errors when a binary cache is missing store paths.
+- SecretSpec `as_path` files now stay available while detached processes run under external managers such as
+  process-compose. During `devenv test`, the files remain readable until the tests finish even if the manager exits first.
+- `devenv up` now honors process-compose and Overmind detach flags in `process.manager.args` while keeping services
+  reachable through `devenv down`. Foreground launches now report the manager's exit status.
 - `devenv gc` no longer creates a project lock file or `.devenv` state directory in the current directory ([#3426](https://github.com/cachix/devenv/issues/3426)).
 - Fixed zsh auto-activation opening a devenv shell with no visible output when prompt initialization redirects terminal I/O, as with Powerlevel10k instant prompt ([#3430](https://github.com/cachix/devenv/issues/3430)).
 - Fixed `languages.haskell` failing to evaluate on nixpkgs channels that
@@ -53,6 +58,7 @@
 - Fixed rapid process restarts failing because a stopped process still held its ownership claim.
 - Starting a process on demand now starts never-started, enabled process dependencies. Explicitly stopped and disabled dependencies stay off ([#3229](https://github.com/cachix/devenv/issues/3229)).
 - Fixed `devenv machines install` hanging while uploading store paths when no SSH connection was already open ([#3254](https://github.com/cachix/devenv/issues/3254)).
+- `devenv tasks run` now picks a free port for process dependencies when the base port is busy. Unrelated services keep their existing ports, even when those ports are occupied ([#3343](https://github.com/cachix/devenv/issues/3343)).
 - Fixed `devenv tasks run` starting a second copy of processes that `devenv up` already supervises, which crash-looped services such as PostgreSQL. Task runs now reuse that manager without repeating setup tasks or stopping its processes, and process dependency waits observe its current state without missing readiness or exit changes ([#3137](https://github.com/cachix/devenv/issues/3137)).
 - Nushell hot reload no longer breaks commands that use structured environment variables and now removes variables that disappeared after a reload ([#3230](https://github.com/cachix/devenv/issues/3230)).
 - MySQL now creates configured databases and users when started with `devenv up`, including `devenv up mysql` ([#2843](https://github.com/cachix/devenv/issues/2843)).

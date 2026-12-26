@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use devenv_activity::{Activity, HttpProbe, PortBinding, ProcessStatus, ReadyProbe};
+use devenv_core::ports::PortReservations;
 use miette::{IntoDiagnostic, Result, WrapErr, bail};
 use nix::sys::signal::{self, Signal as NixSignal};
 use nix::unistd::Pid;
@@ -507,6 +508,7 @@ enum ProcessEntry {
     Waiting {
         config: ProcessConfig,
         activity: Activity,
+        reservations: PortReservations,
     },
     /// Dependencies satisfied; launch in progress (the child may already be
     /// spawned). Settles to `Active` on success, `Stopped` on failure or when
@@ -1114,14 +1116,29 @@ impl ProcessRunner {
     /// Creates the TUI activity with Waiting status without launching.
     /// Call `launch_waiting` after dependencies are satisfied.
     pub async fn register_waiting(&self, config: ProcessConfig, parent_id: Option<u64>) {
+        self.register_waiting_with_ports(config, parent_id, PortReservations::default())
+            .await;
+    }
+
+    /// The waiting entry owns its ports until launch or cancellation.
+    pub async fn register_waiting_with_ports(
+        &self,
+        config: ProcessConfig,
+        parent_id: Option<u64>,
+        reservations: PortReservations,
+    ) {
         let activity = self.create_process_activity(&config, parent_id);
         activity.set_status(ProcessStatus::Waiting);
         let name = config.name.clone();
         clear_stale_logs(&self.state_dir, &name);
-        self.processes
-            .write()
-            .await
-            .insert(name.clone(), ProcessEntry::Waiting { config, activity });
+        self.processes.write().await.insert(
+            name.clone(),
+            ProcessEntry::Waiting {
+                config,
+                activity,
+                reservations,
+            },
+        );
         info!("Registered waiting process: {}", name);
         self.notify_lifecycle();
     }
@@ -1153,20 +1170,31 @@ impl ProcessRunner {
             return;
         }
         let name = config.name.clone();
-        let activity = match processes.remove(&name) {
-            // Reuse the existing activity so the TUI row is preserved.
+        let (activity, reservations) = match processes.remove(&name) {
+            Some(ProcessEntry::Waiting {
+                activity,
+                reservations,
+                ..
+            }) => (activity, reservations),
             Some(
-                ProcessEntry::NotStarted { activity, .. }
-                | ProcessEntry::Stopped { activity, .. }
-                | ProcessEntry::Waiting { activity, .. },
-            ) => activity,
-            // No prior entry (or an Active/Launching we just excluded): make a fresh one.
-            _ => self.create_process_activity(&config, None),
+                ProcessEntry::NotStarted { activity, .. } | ProcessEntry::Stopped { activity, .. },
+            ) => (activity, PortReservations::default()),
+            _ => (
+                self.create_process_activity(&config, None),
+                PortReservations::default(),
+            ),
         };
         activity.reset();
         activity.set_status(ProcessStatus::Waiting);
         clear_stale_logs(&self.state_dir, &name);
-        processes.insert(name.clone(), ProcessEntry::Waiting { config, activity });
+        processes.insert(
+            name.clone(),
+            ProcessEntry::Waiting {
+                config,
+                activity,
+                reservations,
+            },
+        );
         info!("Re-armed waiting process: {}", name);
         drop(processes);
         self.notify_lifecycle();
@@ -1181,7 +1209,9 @@ impl ProcessRunner {
         // untouched so an entry can never vanish (dropping an Active entry
         // here would detach a live supervised child).
         match processes.remove(name) {
-            Some(ProcessEntry::Waiting { config, activity }) => {
+            Some(ProcessEntry::Waiting {
+                config, activity, ..
+            }) => {
                 activity.dependency_failed();
                 activity.set_status(ProcessStatus::Stopped);
                 processes.insert(
@@ -1225,7 +1255,11 @@ impl ProcessRunner {
                 bail!("process manager is shutting down");
             }
             match processes.remove(name) {
-                Some(ProcessEntry::Waiting { config, activity }) => {
+                Some(ProcessEntry::Waiting {
+                    config,
+                    activity,
+                    reservations,
+                }) => {
                     if !config.start.enable {
                         activity.set_status(ProcessStatus::NotStarted);
                         info!("Registered auto start off process: {}", name);
@@ -1245,7 +1279,7 @@ impl ProcessRunner {
                     // No await between the Launching insert and the settle
                     // spawn: the settle task always completes even if this
                     // caller is aborted mid-launch.
-                    self.spawn_launch_settle(name.to_string())
+                    self.spawn_launch_settle(name.to_string(), reservations)
                 }
                 Some(entry) => {
                     processes.insert(name.to_string(), entry);
@@ -1314,7 +1348,7 @@ impl ProcessRunner {
             processes.insert(name.clone(), ProcessEntry::Launching { config, activity });
             // No await between the Launching insert and the settle spawn: the
             // settle task always completes even if this caller is aborted.
-            self.spawn_launch_settle(name)
+            self.spawn_launch_settle(name, PortReservations::default())
         };
         self.notify_lifecycle();
         Self::join_launch_settle(settle).await.map(Some)
@@ -1334,7 +1368,11 @@ impl ProcessRunner {
     /// raced the launch (the spawned child is stopped before the entry leaves
     /// `Launching`). Detached so an aborted caller can never strand a
     /// `Launching` entry.
-    fn spawn_launch_settle(&self, name: String) -> JoinHandle<Result<Arc<Job>>> {
+    fn spawn_launch_settle(
+        &self,
+        name: String,
+        reservations: PortReservations,
+    ) -> JoinHandle<Result<Arc<Job>>> {
         let processes = Arc::clone(&self.processes);
         let entries_changed = Arc::clone(&self.entries_changed);
         let task_notify = self.task_notify.clone();
@@ -1354,8 +1392,14 @@ impl ProcessRunner {
                 }
             };
 
-            let setup =
-                Self::launch_setup(&state_dir, &config, &activity_ref, capability_broker).await;
+            let setup = Self::launch_setup(
+                &state_dir,
+                &config,
+                &activity_ref,
+                capability_broker,
+                reservations,
+            )
+            .await;
 
             let mut procs = processes.write().await;
             match procs.remove(&name) {
@@ -1478,6 +1522,7 @@ impl ProcessRunner {
         config: &ProcessConfig,
         activity: &devenv_activity::ActivityRef,
         capability_broker: Option<crate::capabilities::CapabilityBrokerClient>,
+        reservations: PortReservations,
     ) -> Result<LaunchSetup> {
         // A previous manager may have left this process's scope behind.
         let claim =
@@ -1551,9 +1596,12 @@ impl ProcessRunner {
         // Socket activation remains a normal pre-exec wrapper.
         let has_sockets = !config.listen.is_empty();
 
+        // Socket activation binds here. Ordinary children bind after spawn.
+        let mut reservations = Some(reservations);
         let process_setup = if has_sockets {
             info!("Setting up socket activation for {}", config.name);
             let spec = activation_from_listen(&config.listen)?;
+            drop(reservations.take());
             let activated = spec.create_fds()?;
             debug!(
                 "Created {} activation sockets for {}",
@@ -1644,6 +1692,7 @@ impl ProcessRunner {
             });
         }
 
+        drop(reservations);
         job.start().await;
         if let Ok(error) = start_error_rx.try_recv() {
             job.unset_spawn_child_fn().await;
@@ -2073,7 +2122,7 @@ impl ProcessRunner {
             );
             // No await between the Launching insert and the settle spawn: the
             // settle task always completes even if this caller is aborted.
-            self.spawn_launch_settle(name.to_string())
+            self.spawn_launch_settle(name.to_string(), PortReservations::default())
         };
         self.notify_lifecycle();
         Self::join_launch_settle(settle).await
@@ -2549,15 +2598,22 @@ mod tests {
 
         let temp_dir = tempfile::tempdir().unwrap();
         let manager = ProcessRunner::new(temp_dir.path().to_path_buf()).unwrap();
-        let config = test_config("cancel-me");
-
-        manager.register_waiting(config, None).await;
+        let mut config = test_config("cancel-me");
+        let allocator = devenv_core::ports::PortAllocator::new();
+        allocator.set_enabled(true);
+        let port = allocator.allocate("cancel-me", "http", 51722).unwrap();
+        config.ports.insert("http".into(), port);
+        manager
+            .register_waiting_with_ports(config, None, allocator.take_reservations())
+            .await;
+        assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_err());
         assert_eq!(
             manager.get_phase("cancel-me").await,
             Some(ProcessPhase::Waiting)
         );
 
         manager.cancel_waiting("cancel-me").await;
+        std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
         assert_eq!(
             manager.get_phase("cancel-me").await,
             Some(ProcessPhase::Stopped)

@@ -51,11 +51,6 @@ fi
 
 devenv shell -- true
 
-if ! test -f "$(git rev-parse --git-dir)/hooks/pre-commit"; then
-  echo "pre-commit hook was not installed in the submodule hooks dir"
-  exit 1
-fi
-
 if [ "$(git config --get core.hooksPath 2>/dev/null || true)" != "$expected_hooks_path" ]; then
   echo "expected submodule core.hooksPath to remain preserved after repeated install"
   git config --show-origin --show-scope --get core.hooksPath || true

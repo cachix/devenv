@@ -20,7 +20,8 @@
   processes.secret-reader.exec = ''
     sleep 1
     test "$(cat "$TLS_KEY_PATH")" = "production-key"
+    printf '%s\n' "$$" > "${config.devenv.root}/daemon-reader-pid"
     printf '%s\n' "$TLS_KEY_PATH" > "${config.devenv.root}/daemon-key-path"
-    sleep infinity
+    exec sleep infinity
   '';
 }
