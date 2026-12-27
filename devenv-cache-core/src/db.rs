@@ -123,28 +123,45 @@ impl Database {
 
         let _init_lock = acquire_init_lock(&path).await?;
 
-        if let Ok(pool) = open_pool_with_fallback(&path).await {
-            let integrity_ok = sqlx::query_scalar::<_, String>("PRAGMA integrity_check(1)")
-                .fetch_one(&pool)
-                .await
-                .is_ok_and(|res| res.eq_ignore_ascii_case("ok"));
-
-            if integrity_ok {
-                match migrator.run(&pool).await {
-                    Ok(()) => return Ok(Self { pool, _path: path }),
-                    Err(err) if migrate_error_is_shmmap(&err) => {
+        match open_pool_with_fallback(&path).await {
+            Ok(pool) => {
+                match sqlx::query_scalar::<_, String>("PRAGMA integrity_check(1)")
+                    .fetch_one(&pool)
+                    .await
+                {
+                    Ok(res) if res.eq_ignore_ascii_case("ok") => match migrator.run(&pool).await {
+                        Ok(()) => return Ok(Self { pool, _path: path }),
+                        Err(err) if migrate_error_is_shmmap(&err) => {
+                            pool.close().await;
+                            let pool = fall_back_to_delete_mode(&path, &err).await?;
+                            migrator
+                                .run(&pool)
+                                .await
+                                .map_err(|e| CacheError::Database(e.into()))?;
+                            return Ok(Self { pool, _path: path });
+                        }
+                        Err(err) if migrate_error_sqlx(&err).is_some_and(is_corruption_error) => {
+                            pool.close().await;
+                        }
+                        Err(err) => {
+                            pool.close().await;
+                            return Err(CacheError::Database(err.into()));
+                        }
+                    },
+                    Ok(_) => {
                         pool.close().await;
-                        let pool = fall_back_to_delete_mode(&path, &err).await?;
-                        migrator
-                            .run(&pool)
-                            .await
-                            .map_err(|e| CacheError::Database(e.into()))?;
-                        return Ok(Self { pool, _path: path });
                     }
-                    Err(_) => {}
+                    Err(e) if is_corruption_error(&e) => {
+                        pool.close().await;
+                    }
+                    Err(e) => {
+                        pool.close().await;
+                        return Err(CacheError::Database(e));
+                    }
                 }
             }
-            pool.close().await;
+            Err(CacheError::Database(ref e)) if is_corruption_error(e) => {}
+            Err(e) => return Err(e),
         }
 
         remove_sqlite_files(&path);
@@ -159,7 +176,10 @@ impl Database {
                     .map_err(|e| CacheError::Database(e.into()))?;
                 return Ok(Self { pool, _path: path });
             }
-            error!("Migration failed after recreating corrupt database: {}", err);
+            error!(
+                "Migration failed after recreating corrupt database: {}",
+                err
+            );
             return Err(CacheError::Database(err.into()));
         }
 
@@ -632,6 +652,29 @@ mod tests {
                 .unwrap();
             recovered.close().await;
         }
+    }
+
+    #[tokio::test]
+    async fn recreate_if_corrupt_preserves_healthy_database() {
+        let temp_dir = TempDir::new().unwrap();
+        let db_path = temp_dir.path().join("test.db");
+        let migrator = create_migrator(&temp_dir).await;
+        let db = Database::new(db_path.clone(), &migrator).await.unwrap();
+        sqlx::query("INSERT INTO test (name) VALUES ('preserved')")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        db.close().await;
+
+        let reopened = Database::recreate_if_corrupt(db_path, &migrator)
+            .await
+            .unwrap();
+        let name: String = sqlx::query_scalar("SELECT name FROM test")
+            .fetch_one(reopened.pool())
+            .await
+            .unwrap();
+        assert_eq!(name, "preserved");
+        reopened.close().await;
     }
 
     async fn create_migrator(temp_dir: &TempDir) -> Migrator {

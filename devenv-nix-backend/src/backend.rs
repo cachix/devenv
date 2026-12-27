@@ -264,7 +264,9 @@ impl NixCBackend {
         bootstrap_args: Arc<BootstrapArgs>,
         primops: PrimopRegistry,
         eval_context: EvalContext,
-        eval_cache_pool: Option<Arc<tokio::sync::OnceCell<Arc<std::sync::RwLock<sqlx::SqlitePool>>>>>,
+        eval_cache_pool: Option<
+            Arc<tokio::sync::OnceCell<Arc<std::sync::RwLock<sqlx::SqlitePool>>>>,
+        >,
         logger_setup: crate::logger::NixLoggerSetup,
     ) -> Result<Self> {
         let bootstrap_path = extract_bootstrap_files(&paths.dotfile)?;

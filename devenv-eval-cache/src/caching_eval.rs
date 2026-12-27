@@ -126,10 +126,7 @@ impl CachingEvalService {
 
     /// Get a cloned handle to the current database pool.
     pub fn pool(&self) -> SqlitePool {
-        self.pool
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.pool.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     fn current_pool(&self) -> (SqlitePool, u64) {
@@ -801,14 +798,10 @@ impl CachedEval {
             );
             let (pool, generation) = service.current_pool();
             if let Err(e) = db::insert_resource_specs(&pool, eval_id, &specs).await {
-                if devenv_cache_core::is_corruption_error(&e)
-                    && service.recover_from_corruption(generation, &e).await
-                {
-                    let (new_pool, _) = service.current_pool();
-                    db::insert_resource_specs(&new_pool, eval_id, &specs).await?;
-                } else {
-                    return Err(CacheError::Database(e));
+                if devenv_cache_core::is_corruption_error(&e) {
+                    service.recover_from_corruption(generation, &e).await;
                 }
+                return Err(CacheError::Database(e));
             }
         }
         Ok(())
@@ -2022,9 +2015,30 @@ mod tests {
             CachingConfig::default(),
         );
 
+        let (mut activity_rx, activity_handle) = devenv_activity::init();
+        let _activity_guard = activity_handle.install();
+
         // get_cached detects SQLITE_CORRUPT, recreates the DB, and returns Ok(None).
         let lookup = service.get_cached(&key).await.unwrap();
-        assert!(lookup.is_none(), "expected miss after recreating corrupt DB");
+        assert!(
+            lookup.is_none(),
+            "expected miss after recreating corrupt DB"
+        );
+
+        let db_path_str = db_path.display().to_string();
+        let mut saw_warn = false;
+        while let Ok(event) = activity_rx.try_recv() {
+            if let devenv_activity::ActivityEvent::Message(msg) = event
+                && msg.level == devenv_activity::ActivityLevel::Warn
+                && msg.text.contains(&db_path_str)
+            {
+                saw_warn = true;
+            }
+        }
+        assert!(
+            saw_warn,
+            "expected ActivityLevel::Warn message containing {db_path_str}"
+        );
 
         // Subsequent store and get_cached succeed and hit the cache.
         service
@@ -2085,11 +2099,8 @@ mod tests {
             .unwrap();
 
         // A normal lookup on the shared pool now gets a cache hit.
-        let normal_service = CachingEvalService::with_shared_pool(
-            shared_pool,
-            db_path,
-            CachingConfig::default(),
-        );
+        let normal_service =
+            CachingEvalService::with_shared_pool(shared_pool, db_path, CachingConfig::default());
         let hit = normal_service
             .get_cached(&key)
             .await
