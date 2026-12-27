@@ -527,11 +527,11 @@
         "nixpkgs-regression": "nixpkgs-regression"
       },
       "locked": {
-        "lastModified": 1798274299,
-        "narHash": "sha256-SeLAGbf9GkWqAEiXW0nEvtlhRIjqtQXuLZLfJk+n+zU=",
+        "lastModified": 1798399029,
+        "narHash": "sha256-eUQaC4y4JUkixvuf2p7xKdjtyI/h16omiB07lvwvDxs=",
         "owner": "cachix",
         "repo": "nix",
-        "rev": "5c2e35ac82dcc8ca0b5bf70b7b53a881840efc23",
+        "rev": "75ba5486feae82884a56eb9ce0e50008be0bd5f7",
         "type": "github"
       },
       "original": {
