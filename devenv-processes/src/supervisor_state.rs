@@ -113,6 +113,7 @@ pub struct SupervisorState {
 
     watchdog_timeout: Option<Duration>,
     watchdog_require_ready: bool,
+    ready_on_restart: bool,
     restart_policy: RestartPolicy,
     startup_timeout: Option<Duration>,
 }
@@ -161,6 +162,7 @@ impl SupervisorState {
             unresolved_failure: false,
             watchdog_timeout,
             watchdog_require_ready,
+            ready_on_restart: !config.has_readiness_probe() && config.watchdog.is_none(),
             restart_policy,
             startup_timeout,
         };
@@ -264,6 +266,11 @@ impl SupervisorState {
         self.last_exit_status = None;
         self.startup_deadline = self.startup_timeout.map(|d| now + d);
         self.arm_initial_watchdog(now);
+        // A replacement without a probe or watchdog has no later readiness
+        // signal. As on first launch, starting it is sufficient.
+        if self.ready_on_restart {
+            let _ = self.on_event(Event::Ready, now);
+        }
     }
 
     /// Next deadline the select loop should wake for.
@@ -1312,6 +1319,28 @@ mod tests {
         assert_eq!(state.on_event(Event::StopRequested, now), Action::None);
         assert_eq!(state.on_event(Event::StopRequested, now), Action::None);
         assert_eq!(state.phase(), SupervisorPhase::Stopping);
+    }
+
+    #[test]
+    fn automatic_restart_without_a_probe_recovers_on_start() {
+        let now = Instant::now();
+        let mut state = SupervisorState::new(&config_default(), now);
+        assert_eq!(
+            state.on_event(
+                Event::ProcessExit {
+                    status: ExitStatus::Failure
+                },
+                now
+            ),
+            Action::Restart
+        );
+        assert!(state.status().unresolved_failure);
+
+        state.on_restart_complete(now);
+        let status = state.status();
+        assert!(status.is_ready());
+        assert!(!status.unresolved_failure);
+        assert_eq!(status.restart_count, 1);
     }
 
     #[test]

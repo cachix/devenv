@@ -4,6 +4,7 @@ set -euo pipefail
 # The inner test always succeeds once the expected state is observable.
 if [ -f outcome ]; then
   phase=$(cat outcome)
+  if [ "$phase" = no-probe ]; then phase=ready; fi
   touch release-worker
   for _ in {1..100}; do
     # Don't mistake the first worker's ready state for a successful restart.
@@ -18,15 +19,15 @@ if [ -f outcome ]; then
   exit 1
 fi
 
-for phase in exited gave_up starting ready; do
-  rm -f release-worker script-passed retried worker-ready
+for phase in exited gave_up starting ready no-probe; do
+  rm -f release-worker script-passed retried worker-ready worker-started
   echo "$phase" > outcome
   status=0
   devenv test --no-tui > test.log 2>&1 || status=$?
   cat test.log
   test -f script-passed
   case "$phase" in
-    exited|ready) test "$status" = 0 ;;
+    exited|ready|no-probe) test "$status" = 0 ;;
     gave_up|starting)
       test "$status" != 0
       grep -q 'A process failed during devenv test' test.log
