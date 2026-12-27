@@ -17,6 +17,7 @@
 
 ### Bug Fixes
 
+- Automatically recreate `.devenv/nix-eval-cache.db` and show a warning with its path when SQLite reports database corruption during evaluation cache reads or writes ([#3468](https://github.com/cachix/devenv/issues/3468)).
 - Fixed concurrent projects claiming the same port while a service waits for its startup dependencies in `devenv up`, `devenv test`, or `devenv tasks run`.
 - Updated bundled Nix to 2.36.1, which fixes downloads that could stall and errors when a binary cache is missing store paths.
 - SecretSpec `as_path` files now stay available while detached processes run under external managers such as

@@ -22,6 +22,7 @@ use std::future::Future;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::SystemTime;
 use tracing::{debug, trace, warn};
 
@@ -77,27 +78,121 @@ pub enum Error<E> {
 /// It validates cached results by checking if input files and environment
 /// variables have changed since the result was cached.
 pub struct CachingEvalService {
-    pool: SqlitePool,
+    pool: Arc<std::sync::RwLock<SqlitePool>>,
+    db_path: Option<PathBuf>,
+    generation: Arc<AtomicU64>,
+    recover_lock: Arc<tokio::sync::Mutex<()>>,
+    recovery_failure_warned: Arc<AtomicBool>,
     config: CachingConfig,
 }
 
 impl CachingEvalService {
     /// Create a new caching service with the given database pool.
     pub fn new(pool: SqlitePool) -> Self {
-        Self {
-            pool,
-            config: CachingConfig::default(),
-        }
+        Self::with_config(pool, CachingConfig::default())
     }
 
     /// Create a new caching service with custom configuration.
     pub fn with_config(pool: SqlitePool, config: CachingConfig) -> Self {
-        Self { pool, config }
+        Self {
+            pool: Arc::new(std::sync::RwLock::new(pool)),
+            db_path: None,
+            generation: Arc::new(AtomicU64::new(0)),
+            recover_lock: Arc::new(tokio::sync::Mutex::new(())),
+            recovery_failure_warned: Arc::new(AtomicBool::new(false)),
+            config,
+        }
     }
 
-    /// Get the database pool reference.
-    pub fn pool(&self) -> &SqlitePool {
-        &self.pool
+    /// Create a new caching service backed by a shared pool handle and database path.
+    ///
+    /// When SQLite reports corruption (`SQLITE_CORRUPT` / `SQLITE_NOTADB`), the
+    /// service recreates the database at `db_path` and updates `pool` so other
+    /// holders (such as the file watcher) see the healthy pool.
+    pub fn with_shared_pool(
+        pool: Arc<std::sync::RwLock<SqlitePool>>,
+        db_path: PathBuf,
+        config: CachingConfig,
+    ) -> Self {
+        Self {
+            pool,
+            db_path: Some(db_path),
+            generation: Arc::new(AtomicU64::new(0)),
+            recover_lock: Arc::new(tokio::sync::Mutex::new(())),
+            recovery_failure_warned: Arc::new(AtomicBool::new(false)),
+            config,
+        }
+    }
+
+    /// Get a cloned handle to the current database pool.
+    pub fn pool(&self) -> SqlitePool {
+        self.pool
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn current_pool(&self) -> (SqlitePool, u64) {
+        let generation = self.generation.load(Ordering::Acquire);
+        let pool = self.pool();
+        (pool, generation)
+    }
+
+    /// Recreate the eval cache database when SQLite reports corruption.
+    ///
+    /// Returns `true` if the pool was replaced with a healthy database (either
+    /// by this call or by a concurrent task that already recovered it).
+    async fn recover_from_corruption(&self, failed_gen: u64, err: &sqlx::Error) -> bool {
+        let Some(db_path) = &self.db_path else {
+            return false;
+        };
+
+        let _guard = self.recover_lock.lock().await;
+        if self.generation.load(Ordering::Acquire) != failed_gen {
+            return true;
+        }
+
+        match devenv_cache_core::db::Database::recreate_if_corrupt(
+            db_path.clone(),
+            &crate::db::MIGRATIONS,
+        )
+        .await
+        {
+            Ok(new_db) => {
+                let old_pool = {
+                    let mut guard = self.pool.write().unwrap_or_else(|e| e.into_inner());
+                    std::mem::replace(&mut *guard, new_db.pool().clone())
+                };
+                self.generation.fetch_add(1, Ordering::Release);
+                old_pool.close().await;
+
+                devenv_activity::message(
+                    devenv_activity::ActivityLevel::Warn,
+                    format!(
+                        "Eval cache database {} was corrupt ({err}); recreated it. This run will re-evaluate and repopulate the cache.",
+                        db_path.display()
+                    ),
+                );
+                true
+            }
+            Err(recreate_err) => {
+                warn!(
+                    error = %recreate_err,
+                    path = %db_path.display(),
+                    "Failed to recreate corrupt eval cache database"
+                );
+                if !self.recovery_failure_warned.swap(true, Ordering::AcqRel) {
+                    devenv_activity::message(
+                        devenv_activity::ActivityLevel::Warn,
+                        format!(
+                            "Eval cache database {} is corrupt ({err}) and could not be recreated ({recreate_err}); delete it manually to restore caching.",
+                            db_path.display()
+                        ),
+                    );
+                }
+                false
+            }
+        }
     }
 
     /// Check for a valid cached result.
@@ -114,15 +209,34 @@ impl CachingEvalService {
             return Ok(None);
         }
 
+        let (pool, generation) = self.current_pool();
+        match self.get_cached_with_pool(&pool, key).await {
+            Ok(result) => Ok(result),
+            Err(CacheError::Database(e)) if devenv_cache_core::is_corruption_error(&e) => {
+                if self.recover_from_corruption(generation, &e).await {
+                    Ok(None)
+                } else {
+                    Err(CacheError::Database(e))
+                }
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn get_cached_with_pool(
+        &self,
+        pool: &SqlitePool,
+        key: &EvalCacheKey,
+    ) -> Result<Option<CachedEvalResult>, CacheError> {
         // Look up the cached eval
-        let Some(eval_row) = db::get_eval_by_key_hash(&self.pool, &key.key_hash).await? else {
+        let Some(eval_row) = db::get_eval_by_key_hash(pool, &key.key_hash).await? else {
             debug!(key_hash = %key.key_hash, "eval not found in cache");
             return Ok(None);
         };
 
         // Load file and env inputs
-        let file_rows = db::get_files_by_eval_id(&self.pool, eval_row.id).await?;
-        let env_rows = db::get_envs_by_eval_id(&self.pool, eval_row.id).await?;
+        let file_rows = db::get_files_by_eval_id(pool, eval_row.id).await?;
+        let env_rows = db::get_envs_by_eval_id(pool, eval_row.id).await?;
 
         // Validate inputs
         if !self
@@ -138,7 +252,7 @@ impl CachingEvalService {
         }
 
         // Update timestamp
-        db::update_eval_updated_at(&self.pool, eval_row.id).await?;
+        db::update_eval_updated_at(pool, eval_row.id).await?;
 
         debug!(
             key_hash = %key.key_hash,
@@ -168,16 +282,37 @@ impl CachingEvalService {
         inputs: Vec<Input>,
     ) -> Result<i64, CacheError> {
         let input_hash = Input::compute_input_hash(&inputs);
+        let (pool, generation) = self.current_pool();
 
-        let (eval_id, _, _) = db::insert_eval_with_inputs(
-            &self.pool,
+        let (eval_id, _, _) = match db::insert_eval_with_inputs(
+            &pool,
             &key.key_hash,
             &key.attr_name,
             &input_hash,
             json_output,
             &inputs,
         )
-        .await?;
+        .await
+        {
+            Ok(res) => res,
+            Err(e) if devenv_cache_core::is_corruption_error(&e) => {
+                if self.recover_from_corruption(generation, &e).await {
+                    let (new_pool, _) = self.current_pool();
+                    db::insert_eval_with_inputs(
+                        &new_pool,
+                        &key.key_hash,
+                        &key.attr_name,
+                        &input_hash,
+                        json_output,
+                        &inputs,
+                    )
+                    .await?
+                } else {
+                    return Err(CacheError::Database(e));
+                }
+            }
+            Err(e) => return Err(CacheError::Database(e)),
+        };
 
         debug!(
             key_hash = %key.key_hash,
@@ -197,8 +332,18 @@ impl CachingEvalService {
     /// and wants the next lookup to miss and re-evaluate. A no-op if the
     /// key is not present.
     pub async fn invalidate(&self, key: &EvalCacheKey) -> Result<(), CacheError> {
-        db::delete_eval(&self.pool, &key.key_hash).await?;
-        Ok(())
+        let (pool, generation) = self.current_pool();
+        match db::delete_eval(&pool, &key.key_hash).await {
+            Ok(_) => Ok(()),
+            Err(e) if devenv_cache_core::is_corruption_error(&e) => {
+                if self.recover_from_corruption(generation, &e).await {
+                    Ok(())
+                } else {
+                    Err(CacheError::Database(e))
+                }
+            }
+            Err(e) => Err(CacheError::Database(e)),
+        }
     }
 
     /// Remove all cached eval entries that have associated extension state.
@@ -209,7 +354,18 @@ impl CachingEvalService {
     /// purged together. Returns the number of
     /// rows deleted.
     pub async fn invalidate_cached_state_dependent(&self) -> Result<u64, CacheError> {
-        Ok(db::delete_evals_with_resource_specs(&self.pool).await?)
+        let (pool, generation) = self.current_pool();
+        match db::delete_evals_with_resource_specs(&pool).await {
+            Ok(count) => Ok(count),
+            Err(e) if devenv_cache_core::is_corruption_error(&e) => {
+                if self.recover_from_corruption(generation, &e).await {
+                    Ok(0)
+                } else {
+                    Err(CacheError::Database(e))
+                }
+            }
+            Err(e) => Err(CacheError::Database(e)),
+        }
     }
 
     /// Get the file input paths for a cached eval by key.
@@ -221,11 +377,29 @@ impl CachingEvalService {
         &self,
         key: &EvalCacheKey,
     ) -> Result<Vec<std::path::PathBuf>, CacheError> {
-        let Some(eval_row) = db::get_eval_by_key_hash(&self.pool, &key.key_hash).await? else {
-            return Ok(Vec::new());
+        let (pool, generation) = self.current_pool();
+        let eval_row = match db::get_eval_by_key_hash(&pool, &key.key_hash).await {
+            Ok(Some(row)) => row,
+            Ok(None) => return Ok(Vec::new()),
+            Err(e) if devenv_cache_core::is_corruption_error(&e) => {
+                if self.recover_from_corruption(generation, &e).await {
+                    return Ok(Vec::new());
+                }
+                return Err(CacheError::Database(e));
+            }
+            Err(e) => return Err(CacheError::Database(e)),
         };
 
-        let file_rows = db::get_files_by_eval_id(&self.pool, eval_row.id).await?;
+        let file_rows = match db::get_files_by_eval_id(&pool, eval_row.id).await {
+            Ok(rows) => rows,
+            Err(e) if devenv_cache_core::is_corruption_error(&e) => {
+                if self.recover_from_corruption(generation, &e).await {
+                    return Ok(Vec::new());
+                }
+                return Err(CacheError::Database(e));
+            }
+            Err(e) => return Err(CacheError::Database(e)),
+        };
         // Filter out directories - direnv watch_file only works with files
         Ok(file_rows
             .into_iter()
@@ -555,7 +729,15 @@ impl CachedEval {
         service: &CachingEvalService,
         eval_id: i64,
     ) -> Result<(), CacheError> {
-        let spec_rows = db::get_resource_specs_by_eval_id(&service.pool, eval_id).await?;
+        let (pool, generation) = service.current_pool();
+        let spec_rows = match db::get_resource_specs_by_eval_id(&pool, eval_id).await {
+            Ok(rows) => rows,
+            Err(e) if devenv_cache_core::is_corruption_error(&e) => {
+                let _ = service.recover_from_corruption(generation, &e).await;
+                return Err(CacheError::Database(e));
+            }
+            Err(e) => return Err(CacheError::Database(e)),
+        };
 
         let specs: Vec<EvalResourceSpec> = spec_rows
             .into_iter()
@@ -617,7 +799,17 @@ impl CachedEval {
                 num_specs = specs.len(),
                 "storing resource allocations in cache"
             );
-            db::insert_resource_specs(&service.pool, eval_id, &specs).await?;
+            let (pool, generation) = service.current_pool();
+            if let Err(e) = db::insert_resource_specs(&pool, eval_id, &specs).await {
+                if devenv_cache_core::is_corruption_error(&e)
+                    && service.recover_from_corruption(generation, &e).await
+                {
+                    let (new_pool, _) = service.current_pool();
+                    db::insert_resource_specs(&new_pool, eval_id, &specs).await?;
+                } else {
+                    return Err(CacheError::Database(e));
+                }
+            }
         }
         Ok(())
     }
@@ -1409,7 +1601,7 @@ mod tests {
             .await
             .unwrap();
         db::insert_resource_specs(
-            service.pool(),
+            &service.pool(),
             eval_id1,
             &[crate::resource_manager::EvalResourceSpec {
                 type_id: "ports".to_string(),
@@ -1433,7 +1625,7 @@ mod tests {
             .await
             .unwrap();
         db::insert_resource_specs(
-            service.pool(),
+            &service.pool(),
             eval_id2,
             &[crate::resource_manager::EvalResourceSpec {
                 type_id: "ports".to_string(),
@@ -1766,5 +1958,143 @@ mod tests {
         // Third eval scope after "reload": fresh set, still observed.
         evaluated_file_effect(&bridge, "/tmp/default.nix");
         assert_eq!(tracker.snapshot().len(), 1);
+    }
+
+    async fn corrupt_cached_eval_index(db_path: &std::path::Path, pool: &SqlitePool) {
+        use std::io::{Seek, SeekFrom, Write};
+
+        sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+            .execute(pool)
+            .await
+            .unwrap();
+
+        let rootpage: i64 = sqlx::query_scalar(
+            "SELECT rootpage FROM sqlite_master WHERE name = 'sqlite_autoindex_cached_eval_1'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert!(rootpage > 1, "expected non-header rootpage, got {rootpage}");
+
+        let page_size: i64 = sqlx::query_scalar("PRAGMA page_size")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+
+        pool.close().await;
+
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(db_path)
+            .unwrap();
+        file.seek(SeekFrom::Start(((rootpage - 1) * page_size) as u64))
+            .unwrap();
+        file.write_all(&vec![0u8; page_size as usize]).unwrap();
+        file.sync_all().unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_corrupt_eval_cache_recreates_on_get_cached_and_updates_shared_pool() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let db_path = temp_dir.path().join(crate::DB_FILENAME);
+
+        let initial_db = devenv_cache_core::Database::new(db_path.clone(), &db::MIGRATIONS)
+            .await
+            .unwrap();
+        let key = EvalCacheKey::from_test_string("(import /test {})", "config.shell");
+        let initial_service = CachingEvalService::new(initial_db.pool().clone());
+        initial_service
+            .store(&key, r#"{"initial":true}"#, vec![])
+            .await
+            .unwrap();
+
+        corrupt_cached_eval_index(&db_path, initial_db.pool()).await;
+
+        // Reopen with Database::new — migrations still succeed because _sqlx_migrations is intact.
+        let reopened_db = devenv_cache_core::Database::new(db_path.clone(), &db::MIGRATIONS)
+            .await
+            .unwrap();
+        let shared_pool = Arc::new(std::sync::RwLock::new(reopened_db.pool().clone()));
+        let service = CachingEvalService::with_shared_pool(
+            shared_pool.clone(),
+            db_path.clone(),
+            CachingConfig::default(),
+        );
+
+        // get_cached detects SQLITE_CORRUPT, recreates the DB, and returns Ok(None).
+        let lookup = service.get_cached(&key).await.unwrap();
+        assert!(lookup.is_none(), "expected miss after recreating corrupt DB");
+
+        // Subsequent store and get_cached succeed and hit the cache.
+        service
+            .store(&key, r#"{"repaired":true}"#, vec![])
+            .await
+            .unwrap();
+        let hit = service
+            .get_cached(&key)
+            .await
+            .unwrap()
+            .expect("expected cache hit on recreated DB");
+        assert_eq!(hit.json_output, r#"{"repaired":true}"#);
+
+        // The shared pool handle seen by other components (e.g. file watcher) points to the healthy DB.
+        let watcher_pool = shared_pool.read().unwrap().clone();
+        let row = db::get_eval_by_key_hash(&watcher_pool, &key.key_hash)
+            .await
+            .unwrap()
+            .expect("shared pool should see the newly stored row");
+        assert_eq!(row.json_output, r#"{"repaired":true}"#);
+    }
+
+    #[tokio::test]
+    async fn test_corrupt_eval_cache_recreates_on_store_with_force_refresh() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let db_path = temp_dir.path().join(crate::DB_FILENAME);
+
+        let initial_db = devenv_cache_core::Database::new(db_path.clone(), &db::MIGRATIONS)
+            .await
+            .unwrap();
+        let key = EvalCacheKey::from_test_string("(import /test {})", "config.shell");
+        let initial_service = CachingEvalService::new(initial_db.pool().clone());
+        initial_service
+            .store(&key, r#"{"initial":true}"#, vec![])
+            .await
+            .unwrap();
+
+        corrupt_cached_eval_index(&db_path, initial_db.pool()).await;
+
+        let reopened_db = devenv_cache_core::Database::new(db_path.clone(), &db::MIGRATIONS)
+            .await
+            .unwrap();
+        let shared_pool = Arc::new(std::sync::RwLock::new(reopened_db.pool().clone()));
+        let refresh_config = CachingConfig {
+            force_refresh: true,
+            ..CachingConfig::default()
+        };
+        let service = CachingEvalService::with_shared_pool(
+            shared_pool.clone(),
+            db_path.clone(),
+            refresh_config,
+        );
+
+        // force_refresh skips get_cached; store hits SQLITE_CORRUPT, recreates, and retries once.
+        service
+            .store(&key, r#"{"refreshed":true}"#, vec![])
+            .await
+            .unwrap();
+
+        // A normal lookup on the shared pool now gets a cache hit.
+        let normal_service = CachingEvalService::with_shared_pool(
+            shared_pool,
+            db_path,
+            CachingConfig::default(),
+        );
+        let hit = normal_service
+            .get_cached(&key)
+            .await
+            .unwrap()
+            .expect("expected cache hit after --refresh-eval-cache repaired the DB");
+        assert_eq!(hit.json_output, r#"{"refreshed":true}"#);
     }
 }
