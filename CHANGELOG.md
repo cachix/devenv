@@ -22,6 +22,7 @@
 - Fixed `devenv shell -- <command>` creating a new `.devenv/shell-<hash>.sh` file on every run when the environment has not changed ([#3470](https://github.com/cachix/devenv/issues/3470)).
 - Fixed concurrent projects claiming the same port while a service waits for its startup dependencies in `devenv up`, `devenv test`, or `devenv tasks run`.
 - Updated bundled Nix to 2.36.1, which fixes downloads that could stall and errors when a binary cache is missing store paths.
+- Fixed building devenv from source with libgit2 2.0 ([nixpkgs#606560](https://github.com/NixOS/nixpkgs/issues/606560)).
 - SecretSpec `as_path` files now stay available while detached processes run under external managers such as
   process-compose. During `devenv test`, the files remain readable until the tests finish even if the manager exits first.
 - `devenv up` now honors process-compose and Overmind detach flags in `process.manager.args` while keeping services
