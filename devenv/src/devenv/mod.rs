@@ -485,7 +485,7 @@ pub struct Devenv {
     dev_env_cache: std::sync::RwLock<Option<DevEnv>>,
 
     // Eval-cache pool (framework layer concern, used by backends)
-    eval_cache_pool: Arc<OnceCell<SqlitePool>>,
+    eval_cache_pool: Arc<OnceCell<Arc<std::sync::RwLock<SqlitePool>>>>,
 
     // Inputs contributed by evaluation extensions. Retained here so shell
     // lifecycle phases can validate the exact inputs used by evaluation.
@@ -676,15 +676,10 @@ impl Devenv {
             eval_cache_pool
                 .get_or_try_init(|| async {
                     let db_path = devenv_dotfile.join(devenv_eval_cache::DB_FILENAME);
-                    let db = devenv_cache_core::db::Database::new(
-                        db_path,
-                        &devenv_eval_cache::db::MIGRATIONS,
-                    )
-                    .await
-                    .map_err(|e| {
+                    let pool = devenv_eval_cache::db::open(db_path).await.map_err(|e| {
                         miette::miette!("Failed to initialize eval cache database: {}", e)
                     })?;
-                    Ok::<_, miette::Report>(db.pool().clone())
+                    Ok::<_, miette::Report>(Arc::new(std::sync::RwLock::new(pool)))
                 })
                 .await?;
         }
@@ -1735,8 +1730,10 @@ impl Devenv {
     /// Get the eval cache database pool, if initialized.
     ///
     /// The pool is initialized lazily during `assemble()` when eval caching is enabled.
-    pub fn eval_cache_pool(&self) -> Option<&SqlitePool> {
-        self.eval_cache_pool.get()
+    pub fn eval_cache_pool(&self) -> Option<SqlitePool> {
+        self.eval_cache_pool
+            .get()
+            .map(|pool| pool.read().unwrap_or_else(|e| e.into_inner()).clone())
     }
 
     /// Get the bootstrap arguments built at startup.

@@ -158,7 +158,7 @@ pub struct NixCBackend {
     nixpkgs_config_path: PathBuf,
 
     nix_log_bridge: Arc<NixLogBridge>,
-    eval_cache_pool: Option<Arc<tokio::sync::OnceCell<sqlx::SqlitePool>>>,
+    eval_cache_pool: Option<Arc<tokio::sync::OnceCell<Arc<std::sync::RwLock<sqlx::SqlitePool>>>>>,
 
     bootstrap_args: Arc<BootstrapArgs>,
     primops: PrimopRegistry,
@@ -285,7 +285,9 @@ impl NixCBackend {
         bootstrap_args: Arc<BootstrapArgs>,
         primops: PrimopRegistry,
         eval_context: EvalContext,
-        eval_cache_pool: Option<Arc<tokio::sync::OnceCell<sqlx::SqlitePool>>>,
+        eval_cache_pool: Option<
+            Arc<tokio::sync::OnceCell<Arc<std::sync::RwLock<sqlx::SqlitePool>>>>,
+        >,
         logger_setup: crate::logger::NixLoggerSetup,
     ) -> Result<Self> {
         let bootstrap_path = extract_bootstrap_files(&paths.dotfile)?;
@@ -370,7 +372,11 @@ impl NixCBackend {
                     },
                     excluded_path_exceptions: vec![self.paths.dotfile.join("state")],
                 };
-                let service = CachingEvalService::with_config(pool.clone(), config.clone());
+                let service = CachingEvalService::with_shared_pool(
+                    pool.clone(),
+                    self.paths.dotfile.join(devenv_eval_cache::DB_FILENAME),
+                    config.clone(),
+                );
                 let invalidation_flag = self.devenv_value_invalidated.clone();
                 CachedEval::with_cache_and_inputs(
                     service,
