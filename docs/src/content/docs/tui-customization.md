@@ -333,6 +333,18 @@ Shell keybindings use the same key and modifier syntax as TUI keybindings. Multi
 
 `DEVENV_RELOAD_KEYBIND` remains a Zsh-only fallback when `reload` is omitted.
 
+## Hook settings
+
+`hook.untrusted_warning` controls the warning printed by auto-activation when it finds an untrusted project. It defaults to `true`. Set it to `false` to suppress the repeated stderr warning, for example when your own prompt already uses `_DEVENV_HOOK_UNTRUSTED` to show the trust state. Added in devenv 2.4.1.
+
+```yaml
+version: 1
+hook:
+  untrusted_warning: false
+```
+
+The project remains untrusted and does not activate; `devenv allow` is still required to trust it. Changes take effect on the next shell prompt because the hook reads this setting when it checks activation.
+
 ## Behavior
 
 ```yaml

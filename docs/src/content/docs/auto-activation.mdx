@@ -125,6 +125,18 @@ If a project has not been trusted yet, you will see a message asking you to run 
 devenv: /home/user/myproject is not allowed. Run 'devenv allow' to trust this directory.
 ```
 
+<VersionCompatibility version="2.4.1" />
+
+If your prompt already uses `_DEVENV_HOOK_UNTRUSTED` to show the trust state, you can suppress this repeated warning in your user configuration:
+
+```yaml title="~/.config/devenv/config.yaml"
+version: 1
+hook:
+  untrusted_warning: false
+```
+
+The project remains untrusted and does not activate until you run `devenv allow`.
+
 :::note
 The hook detects projects by looking for a `devenv.nix` file.
 Before version 2.2, it looked for `devenv.yaml` instead, so projects with only `devenv.nix` were not auto-detected.

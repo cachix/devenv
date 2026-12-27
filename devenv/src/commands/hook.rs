@@ -102,8 +102,8 @@ pub fn revoke(home: &Path) -> Result<()> {
 ///
 /// Prints the project directory on stdout when activation is wanted, exits with
 /// code 2 when a project is found but not trusted, and is silent otherwise.
-pub fn should_activate(home: &Path) -> Result<()> {
-    match check_activation(home)? {
+pub fn should_activate(home: &Path, user_config_path: Option<&Path>) -> Result<()> {
+    match check_activation(home, user_config_path)? {
         ActivationCheck::Activate(dir) => println!("{dir}"),
         ActivationCheck::Skip => {}
         ActivationCheck::Untrusted => std::process::exit(2),
@@ -411,16 +411,30 @@ enum ActivationCheck {
     Untrusted,
 }
 
-fn check_activation(home: &Path) -> Result<ActivationCheck> {
+fn untrusted_warning_enabled(user_config_path: Option<&Path>) -> bool {
+    devenv::user_config::load(user_config_path)
+        .map(|config| config.hook.untrusted_warning)
+        .unwrap_or(true)
+}
+
+fn untrusted_message(abs_str: &str, enabled: bool) -> Option<String> {
+    enabled.then(|| {
+        format!("devenv: {abs_str} is not allowed. Run 'devenv allow' to trust this directory.")
+    })
+}
+
+fn check_activation(home: &Path, user_config_path: Option<&Path>) -> Result<ActivationCheck> {
     let cwd = env::current_dir().into_diagnostic()?;
 
     // A local devenv.nix takes priority; its directory must be trusted.
     if let Some(project_dir) = devenv_core::paths::find_project_root(&cwd) {
         let abs_str = canonical_str(&project_dir)?;
         if !is_trusted(home, &abs_str)? {
-            eprintln!(
-                "devenv: {abs_str} is not allowed. Run 'devenv allow' to trust this directory."
-            );
+            if let Some(message) =
+                untrusted_message(&abs_str, untrusted_warning_enabled(user_config_path))
+            {
+                eprintln!("{message}");
+            }
             return Ok(ActivationCheck::Untrusted);
         }
         return Ok(ActivationCheck::Activate(abs_str));
@@ -439,6 +453,38 @@ fn check_activation(home: &Path) -> Result<ActivationCheck> {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn untrusted_message_is_only_present_when_enabled() {
+        assert_eq!(
+            untrusted_message("/tmp/project", true).as_deref(),
+            Some(
+                "devenv: /tmp/project is not allowed. Run 'devenv allow' to trust this directory."
+            )
+        );
+        assert_eq!(untrusted_message("/tmp/project", false), None);
+    }
+
+    #[test]
+    fn missing_or_unreadable_user_config_enables_untrusted_warning() {
+        let directory = TempDir::new().unwrap();
+        let missing = directory.path().join("missing.yaml");
+        assert!(untrusted_warning_enabled(Some(&missing)));
+
+        let unreadable = directory.path().join("unreadable");
+        fs::create_dir(&unreadable).unwrap();
+        assert!(untrusted_warning_enabled(Some(&unreadable)));
+    }
+
+    #[test]
+    fn configured_user_config_controls_untrusted_warning() {
+        let directory = TempDir::new().unwrap();
+        let path = directory.path().join("config.yaml");
+        fs::write(&path, "version: 1\n").unwrap();
+        assert!(untrusted_warning_enabled(Some(&path)));
+        fs::write(&path, "version: 1\nhook:\n  untrusted_warning: false\n").unwrap();
+        assert!(!untrusted_warning_enabled(Some(&path)));
+    }
 
     #[test]
     fn test_entry_path_current_format() {

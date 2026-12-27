@@ -57,6 +57,8 @@ pub struct UserConfig {
     pub tui: TuiPreferences,
     #[serde(default)]
     pub shell: ShellPreferences,
+    #[serde(default)]
+    pub hook: HookPreferences,
 }
 
 impl Default for UserConfig {
@@ -65,6 +67,7 @@ impl Default for UserConfig {
             version: USER_CONFIG_VERSION,
             tui: TuiPreferences::default(),
             shell: ShellPreferences::default(),
+            hook: HookPreferences::default(),
         }
     }
 }
@@ -124,6 +127,21 @@ impl UserConfig {
         self.tui.validate()?;
         self.shell.resolve()?;
         Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct HookPreferences {
+    /// Show a warning when auto-activation finds an untrusted project.
+    pub untrusted_warning: bool,
+}
+
+impl Default for HookPreferences {
+    fn default() -> Self {
+        Self {
+            untrusted_warning: true,
+        }
     }
 }
 
@@ -1806,6 +1824,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hook_untrusted_warning_defaults_to_true_and_can_be_disabled() {
+        for yaml in ["version: 1\n", "version: 1\nhook: {}\n"] {
+            let default = UserConfig::from_yaml("config.yaml", yaml.into()).unwrap();
+            assert!(default.hook.untrusted_warning);
+        }
+
+        let disabled = UserConfig::from_yaml(
+            "config.yaml",
+            "version: 1\nhook:\n  untrusted_warning: false\n".into(),
+        )
+        .unwrap();
+        assert!(!disabled.hook.untrusted_warning);
+    }
+
+    #[test]
     fn shell_prompt_prefix_defaults_to_true_and_can_be_disabled() {
         for yaml in ["version: 1\n", "version: 1\nshell: {}\n"] {
             let default = UserConfig::from_yaml("config.yaml", yaml.into()).unwrap();
@@ -1917,6 +1950,14 @@ mod tests {
         );
         assert_eq!(
             schema.pointer("/$defs/TuiPreferences/properties/emoji/default"),
+            Some(&true.into())
+        );
+        assert_eq!(
+            schema.pointer("/$defs/HookPreferences/properties/untrusted_warning/type"),
+            Some(&"boolean".into())
+        );
+        assert_eq!(
+            schema.pointer("/$defs/HookPreferences/properties/untrusted_warning/default"),
             Some(&true.into())
         );
         assert_eq!(
