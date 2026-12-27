@@ -13,7 +13,7 @@ use futures::stream::StreamExt;
 use miette::{IntoDiagnostic, Result, WrapErr, bail, miette};
 use secrecy::{ExposeSecret, SecretSlice};
 use serde::{Deserialize, Serialize};
-use tokio::process;
+use tokio::{process, sync::OnceCell};
 
 use super::Devenv;
 mod impact;
@@ -1257,37 +1257,46 @@ fn target_secretspec_installer_script(
     script
 }
 
+/// Whether the given `nix` program is Lix. If the check fails, assume CppNix.
+async fn is_lix(nix: &str) -> bool {
+    process::Command::new(nix)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .is_ok_and(|output| output.status.success() && is_lix_version(&output.stdout))
+}
+
+/// CppNix prints `nix (Nix) 2.36.1`, Lix prints `nix (Lix, like Nix) 2.95.4`.
+fn is_lix_version(version: &[u8]) -> bool {
+    String::from_utf8_lossy(version).contains("(Lix")
+}
+
 /// Build the `NIX_SSHOPTS` env var value used by `nix copy`. CppNix parses it
 /// as a shell-style word list, but Lix only splits it on whitespace and keeps
 /// quotes literally, so quote only the tokens that need it.
-fn nix_ssh_opts_env(user_opts: &[String]) -> String {
-    let opts = ssh_opts_argv(user_opts);
-    let lowercase: Vec<String> = opts.iter().map(|opt| opt.to_ascii_lowercase()).collect();
-
-    // CppNix waits for a local command to signal that SSH is connected, and
-    // passes these settings itself after NIX_SSHOPTS. OpenSSH uses the first
-    // value, so repeat a setting only when the install policy or a configured
-    // option would override it. Lix has no handshake and would read the
-    // command's output as protocol data. Direct SSH commands retain the
-    // policy's PermitLocalCommand=no.
-    let mut handshake = Vec::new();
-    if lowercase
-        .iter()
-        .any(|opt| opt.contains("permitlocalcommand"))
-    {
-        handshake.extend(["-o", "PermitLocalCommand=yes"]);
-    }
-    if lowercase.iter().any(|opt| {
-        opt.replace("permitlocalcommand", "")
-            .contains("localcommand")
-    }) {
-        handshake.extend(["-o", "LocalCommand=echo started"]);
-    }
+fn nix_ssh_opts_env(user_opts: &[String], is_lix: bool) -> String {
+    // CppNix waits for this local command to signal that SSH is connected. Pin
+    // both settings before the install policy and configured options because
+    // OpenSSH uses the first value. Direct SSH commands retain the policy's
+    // PermitLocalCommand=no; only Nix's fixed handshake is allowed here. Lix
+    // dropped the handshake in 2.93: it would read the output as protocol
+    // data, and permitting local commands could run one from ssh_config.
+    let handshake: &[&str] = if is_lix {
+        &[]
+    } else {
+        &[
+            "-o",
+            "PermitLocalCommand=yes",
+            "-o",
+            "LocalCommand=echo started",
+        ]
+    };
 
     handshake
-        .into_iter()
-        .map(String::from)
-        .chain(opts)
+        .iter()
+        .map(|opt| opt.to_string())
+        .chain(ssh_opts_argv(user_opts))
         .map(|token| {
             let needs_quoting = token.is_empty()
                 || token.contains(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '\\'));
@@ -3572,13 +3581,16 @@ impl Devenv {
         store_path: &Path,
         user_ssh_opts: &[String],
     ) -> Result<()> {
+        static IS_LIX: OnceCell<bool> = OnceCell::const_new();
+        let is_lix = *IS_LIX.get_or_init(|| is_lix("nix")).await;
+
         let uri = target.nix_copy_uri();
         let mut cmd = process::Command::new("nix");
         cmd.arg("copy")
             .arg("--to")
             .arg(&uri)
             .arg(store_path)
-            .env("NIX_SSHOPTS", nix_ssh_opts_env(user_ssh_opts))
+            .env("NIX_SSHOPTS", nix_ssh_opts_env(user_ssh_opts, is_lix))
             .stdin(Stdio::null())
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit());
@@ -3937,19 +3949,28 @@ mod tests {
         assert!(validate_secret_file_mode("4600").is_err());
     }
 
+    #[tokio::test]
+    async fn is_lix_assumes_cppnix_unless_the_version_says_lix() {
+        assert!(is_lix_version(b"nix (Lix, like Nix) 2.95.4\n"));
+        assert!(!is_lix_version(b"nix (Nix) 2.36.1\n"));
+        assert!(!is_lix_version(b""));
+        assert!(!is_lix("/nonexistent/nix").await);
+    }
+
     #[test]
-    fn nix_ssh_opts_env_is_whitespace_separable_without_spaced_options() {
+    fn nix_ssh_opts_env_for_lix_is_whitespace_separable_without_handshake() {
         // Lix splits NIX_SSHOPTS on whitespace and keeps quotes literally.
-        let env = nix_ssh_opts_env(&["-o".to_string(), "IdentitiesOnly=yes".to_string()]);
+        let env = nix_ssh_opts_env(&["-o".to_string(), "IdentitiesOnly=yes".to_string()], true);
         assert_eq!(
             env,
             "-o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10"
         );
 
-        // The install policy disables local commands, which CppNix needs for
-        // its handshake. Lix would read the handshake output as protocol data.
-        let env = nix_ssh_opts_env(&sensitive_install_ssh_opts(&[]));
-        assert!(env.starts_with("-o PermitLocalCommand=yes -o StrictHostKeyChecking=yes "));
+        // Lix sets no LocalCommand of its own, so permitting local commands
+        // would run one from the user's ssh_config.
+        let env = nix_ssh_opts_env(&sensitive_install_ssh_opts(&[]), true);
+        assert!(env.contains("-o PermitLocalCommand=no "));
+        assert!(!env.contains("PermitLocalCommand=yes"));
         assert!(!env.contains("LocalCommand=echo"));
         assert!(!env.contains('\''));
     }
@@ -3962,10 +3983,10 @@ mod tests {
             "-i".to_string(),
             "/tmp/team's identity".to_string(),
         ];
-        let env = nix_ssh_opts_env(&user);
+        let env = nix_ssh_opts_env(&user, false);
         assert_eq!(
             env,
-            r#"-o 'ProxyCommand=ssh -W %h:%p bastion' -i '/tmp/team'\''s identity' -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10"#
+            r#"-o PermitLocalCommand=yes -o 'LocalCommand=echo started' -o 'ProxyCommand=ssh -W %h:%p bastion' -i '/tmp/team'\''s identity' -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10"#
         );
     }
 
@@ -3976,7 +3997,7 @@ mod tests {
             "LocalCommand=touch /tmp/unwanted".to_string(),
         ];
         let configured = sensitive_install_ssh_opts(&user);
-        let env = nix_ssh_opts_env(&configured);
+        let env = nix_ssh_opts_env(&configured, false);
         assert!(env.starts_with("-o PermitLocalCommand=yes -o 'LocalCommand=echo started' "));
         assert!(env.contains("StrictHostKeyChecking=yes"));
         assert!(env.contains("ClearAllForwardings=yes"));
