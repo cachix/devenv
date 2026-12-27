@@ -7,6 +7,7 @@
       if [ -f worker-started ]; then
         case "$(cat outcome)" in
           gave_up) exit 23 ;;
+          crash-loop) touch retried; sleep 0.25; exit 23 ;;
           ready) touch worker-ready ;;
         esac
         touch retried
@@ -19,7 +20,13 @@
       exit 23
     '';
     ready =
-      if builtins.pathExists ./outcome && builtins.readFile ./outcome == "no-probe\n" then
+      if
+        builtins.pathExists ./outcome
+        && builtins.elem (builtins.readFile ./outcome) [
+          "no-probe\n"
+          "crash-loop\n"
+        ]
+      then
         null
       else
         { exec = "test -f worker-ready"; };

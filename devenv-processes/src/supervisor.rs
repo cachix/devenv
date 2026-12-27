@@ -21,7 +21,7 @@ use crate::config::{ListenKind, ProcessConfig, SupervisionMode};
 use crate::manager::ProcessResources;
 use crate::process_guardian::ProcessScopeRegistry;
 use crate::supervisor_state::{
-    Action, Event, ExitStatus, JobStatus, SupervisorPhase, SupervisorState,
+    Action, Event, ExitStatus, FailureState, JobStatus, SupervisorPhase, SupervisorState,
 };
 
 /// Lifecycle requests serialized with automatic policy in the supervisor loop.
@@ -604,7 +604,7 @@ impl SupervisorRuntime {
         // Scope cleanup can outlive a short test. Make the outcome observable
         // now, without publishing a terminal phase before cleanup completes.
         self.status_tx.send_modify(|status| {
-            status.unresolved_failure = exit_status == ExitStatus::Failure;
+            status.failure = FailureState::from_exit(exit_status);
         });
         self.activity
             .exited(matches!(exit_status, ExitStatus::Success));

@@ -309,6 +309,13 @@ impl Tasks {
     /// Check for failed children still being cleaned up or restarted. After
     /// teardown these jobs look like normal stops, so sample them before down.
     pub async fn has_unresolved_process_failure(&self) -> bool {
+        use devenv_processes::supervisor_state::FailureState;
+
+        // Only a failed worker without a readiness signal needs a stability
+        // check. Share one bounded wait across all recent retries.
+        const STABLE_FOR: std::time::Duration = std::time::Duration::from_secs(1);
+        let mut statuses = Vec::new();
+        let mut deadline = Instant::now();
         let scheduled: HashSet<_> = self.tasks_order.iter().copied().collect();
         for index in &self.tasks_order {
             let task = self.graph[*index].read().await;
@@ -316,16 +323,27 @@ impl Tasks {
                 continue;
             }
             let name = crate::types::process_name(&task.task.name);
-            if self
-                .process_runner
-                .job_state(name)
-                .await
-                .is_some_and(|s| s.unresolved_failure)
-            {
-                return true;
+            if let Some(rx) = self.process_runner.subscribe_status(name).await {
+                match rx.borrow().failure {
+                    FailureState::Unresolved => return true,
+                    FailureState::UnprobedRetry(start) => {
+                        deadline = deadline.max(Instant::from_std(start) + STABLE_FOR);
+                    }
+                    FailureState::None => {}
+                }
+                statuses.push(rx);
             }
         }
-        false
+        if deadline > Instant::now() {
+            tokio::time::sleep_until(deadline).await;
+        }
+        // A further failure can start another retry during the wait. Do not
+        // extend the deadline indefinitely for a repeatedly crashing worker.
+        statuses.iter().any(|rx| match rx.borrow().failure {
+            FailureState::None => false,
+            FailureState::Unresolved => true,
+            FailureState::UnprobedRetry(start) => start.elapsed() < STABLE_FOR,
+        })
     }
 
     /// Get the current task completion status

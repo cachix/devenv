@@ -74,6 +74,24 @@ impl RestartTrigger {
     }
 }
 
+/// Recovery from a failed exit, independent of the displayed process phase.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FailureState {
+    None,
+    Unresolved,
+    /// The replacement has started, but has no readiness signal.
+    UnprobedRetry(Instant),
+}
+
+impl FailureState {
+    pub fn from_exit(status: ExitStatus) -> Self {
+        match status {
+            ExitStatus::Success => Self::None,
+            ExitStatus::Failure => Self::Unresolved,
+        }
+    }
+}
+
 /// Snapshot of supervisor state for external observation.
 #[derive(Clone, Debug)]
 pub struct JobStatus {
@@ -81,8 +99,7 @@ pub struct JobStatus {
     pub restart_count: usize,
     /// Exit result for the most recently settled child, if one has exited.
     pub exit_status: Option<ExitStatus>,
-    /// A failed child has not yet been followed by readiness or a clean exit.
-    pub unresolved_failure: bool,
+    pub failure: FailureState,
 }
 
 impl JobStatus {
@@ -109,7 +126,7 @@ pub struct SupervisorState {
     startup_deadline: Option<Instant>,
     phase: SupervisorPhase,
     last_exit_status: Option<ExitStatus>,
-    unresolved_failure: bool,
+    failure: FailureState,
 
     watchdog_timeout: Option<Duration>,
     watchdog_require_ready: bool,
@@ -159,7 +176,7 @@ impl SupervisorState {
             startup_deadline: startup_timeout.map(|d: Duration| now + d),
             phase: SupervisorPhase::Starting,
             last_exit_status: None,
-            unresolved_failure: false,
+            failure: FailureState::None,
             watchdog_timeout,
             watchdog_require_ready,
             ready_on_restart: !config.has_readiness_probe() && config.watchdog.is_none(),
@@ -199,7 +216,7 @@ impl SupervisorState {
                     self.watchdog_deadline = Some(now + timeout);
                 }
                 self.phase = SupervisorPhase::Ready;
-                self.unresolved_failure = false;
+                self.failure = FailureState::None;
                 Action::None
             }
             Event::WatchdogPing => {
@@ -209,7 +226,7 @@ impl SupervisorState {
                     if !self.watchdog_require_ready {
                         self.watchdog_armed = true;
                         self.phase = SupervisorPhase::Ready;
-                        self.unresolved_failure = false;
+                        self.failure = FailureState::None;
                     }
                 }
                 Action::None
@@ -227,7 +244,7 @@ impl SupervisorState {
             }
             Event::ProcessExit { status } => {
                 self.last_exit_status = Some(status);
-                self.unresolved_failure = status == ExitStatus::Failure;
+                self.failure = FailureState::from_exit(status);
                 let should_restart = match self.restart_policy {
                     RestartPolicy::Never => false,
                     RestartPolicy::Always => true,
@@ -247,7 +264,7 @@ impl SupervisorState {
     /// Reset after an explicit restart, including its restart budget.
     pub fn reset_for_explicit_restart(&mut self, now: Instant) {
         self.restart_timestamps.clear();
-        self.unresolved_failure = false;
+        self.failure = FailureState::None;
         self.restart_count = 0;
         self.watchdog_armed = false;
         self.watchdog_deadline = None;
@@ -266,10 +283,13 @@ impl SupervisorState {
         self.last_exit_status = None;
         self.startup_deadline = self.startup_timeout.map(|d| now + d);
         self.arm_initial_watchdog(now);
-        // A replacement without a probe or watchdog has no later readiness
-        // signal. As on first launch, starting it is sufficient.
+        // The manager treats an unprobed child as ready on launch. Keep the
+        // retry timestamp so a test can distinguish recovery from a crash loop.
         if self.ready_on_restart {
-            let _ = self.on_event(Event::Ready, now);
+            self.phase = SupervisorPhase::Ready;
+            if self.failure != FailureState::None {
+                self.failure = FailureState::UnprobedRetry(now);
+            }
         }
     }
 
@@ -306,7 +326,7 @@ impl SupervisorState {
             phase: self.phase,
             restart_count: self.restart_count,
             exit_status: self.last_exit_status,
-            unresolved_failure: self.unresolved_failure,
+            failure: self.failure,
         }
     }
 
@@ -1322,7 +1342,7 @@ mod tests {
     }
 
     #[test]
-    fn automatic_restart_without_a_probe_recovers_on_start() {
+    fn unprobed_retry_keeps_the_failure_until_recovery_is_confirmed() {
         let now = Instant::now();
         let mut state = SupervisorState::new(&config_default(), now);
         assert_eq!(
@@ -1334,12 +1354,12 @@ mod tests {
             ),
             Action::Restart
         );
-        assert!(state.status().unresolved_failure);
+        assert_eq!(state.status().failure, FailureState::Unresolved);
 
         state.on_restart_complete(now);
         let status = state.status();
         assert!(status.is_ready());
-        assert!(!status.unresolved_failure);
+        assert_eq!(status.failure, FailureState::UnprobedRetry(now));
         assert_eq!(status.restart_count, 1);
     }
 
@@ -1374,10 +1394,10 @@ mod tests {
         assert_eq!(status.restart_count, 1);
         assert_eq!(status.exit_status, None);
         assert!(!status.is_ready());
-        assert!(status.unresolved_failure);
+        assert_eq!(status.failure, FailureState::Unresolved);
 
         let _ = state.on_event(Event::Ready, t);
-        assert!(!state.status().unresolved_failure);
+        assert_eq!(state.status().failure, FailureState::None);
     }
 
     #[test]
