@@ -4,15 +4,15 @@
 //! bypassing the expensive FFI call to get_dev_environment.
 
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 /// A captured build environment from a Nix shell derivation.
 #[derive(Debug, Deserialize)]
 pub struct BuildEnvironment {
-    pub variables: HashMap<String, Variable>,
+    pub variables: BTreeMap<String, Variable>,
     #[serde(rename = "bashFunctions", default)]
-    pub bash_functions: HashMap<String, String>,
+    pub bash_functions: BTreeMap<String, String>,
 }
 
 /// A bash variable with its type and value.
@@ -29,7 +29,7 @@ pub enum Variable {
         value: Vec<String>,
     },
     Associative {
-        value: HashMap<String, String>,
+        value: BTreeMap<String, String>,
     },
     #[serde(other)]
     Unknown,
@@ -237,5 +237,43 @@ mod tests {
 
         assert!(!bash.contains("HOME="));
         assert!(bash.contains("PATH="));
+    }
+
+    #[test]
+    fn test_to_bash_deterministic() {
+        let mut vars = Vec::new();
+        for i in 0..20 {
+            vars.push(format!(
+                r#""VAR_{i:02}": {{"type": "exported", "value": "val_{i}"}}"#
+            ));
+        }
+        let mut assoc_entries = Vec::new();
+        for i in 0..20 {
+            assoc_entries.push(format!(r#""key_{i:02}": "v_{i}""#));
+        }
+        vars.push(format!(
+            r#""ASSOC": {{"type": "associative", "value": {{{}}}}}"#,
+            assoc_entries.join(", ")
+        ));
+
+        let mut funcs = Vec::new();
+        for i in 0..20 {
+            funcs.push(format!(r#""fn_{i:02}": "echo {i}\n""#));
+        }
+
+        let json = format!(
+            r#"{{"variables": {{{}}}, "bashFunctions": {{{}}}}}"#,
+            vars.join(", "),
+            funcs.join(", ")
+        );
+
+        let first = BuildEnvironment::from_json(&json)
+            .expect("parse failed")
+            .to_bash();
+        let second = BuildEnvironment::from_json(&json)
+            .expect("parse failed")
+            .to_bash();
+
+        assert_eq!(first, second);
     }
 }
