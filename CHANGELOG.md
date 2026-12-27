@@ -18,7 +18,7 @@
 
 ### Bug Fixes
 
-- Automatically recreate `.devenv/nix-eval-cache.db` and show a warning with its path when SQLite reports database corruption during evaluation cache reads or writes ([#3468](https://github.com/cachix/devenv/issues/3468)).
+- Fixed repeated slow shell starts caused by a corrupt evaluation cache. devenv now rebuilds the cache and warns you which file it replaced ([#3468](https://github.com/cachix/devenv/issues/3468)).
 - Restored pure evaluation by default and with `--no-impure`. Projects that need `builtins.getEnv`, `builtins.currentSystem` or `builtins.currentTime` can set `impure: true` in `devenv.yaml` ([#3457](https://github.com/cachix/devenv/issues/3457)).
 - Fixed `devenv shell -- <command>` creating a new `.devenv/shell-<hash>.sh` file on every run when the environment has not changed ([#3470](https://github.com/cachix/devenv/issues/3470)).
 - Fixed concurrent projects claiming the same port while a service waits for its startup dependencies in `devenv up`, `devenv test`, or `devenv tasks run`.

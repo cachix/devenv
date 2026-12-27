@@ -16,7 +16,7 @@ use tracing::{debug, error, trace, warn};
 #[derive(Debug, Clone)]
 pub struct Database {
     pool: SqlitePool,
-    _path: PathBuf,
+    recovered_path: Option<PathBuf>,
 }
 
 impl Database {
@@ -43,6 +43,7 @@ impl Database {
         // shared-memory support the VFS doesn't always have (e.g. some
         // virtiofs/9p/network mounts). See
         // https://github.com/cachix/devenv/issues/2947.
+        let mut recovered_path = None;
         let pool = match open_pool(&path, SqliteJournalMode::Wal).await {
             Ok(pool) => pool,
             Err(e) if is_shmmap_error(&e) => fall_back_to_delete_mode(&path, &e).await?,
@@ -52,6 +53,7 @@ impl Database {
                     path = %path.display(),
                     "Database file is corrupt on open. Attempting to recreate the database."
                 );
+                recovered_path = Some(path.clone());
                 remove_sqlite_files(&path);
                 open_pool_with_fallback(&path).await?
             }
@@ -69,7 +71,10 @@ impl Database {
                     .run(&pool)
                     .await
                     .map_err(|e| CacheError::Database(e.into()))?;
-                return Ok(Self { pool, _path: path });
+                return Ok(Self {
+                    pool,
+                    recovered_path,
+                });
             }
 
             // A lock/busy error means another connection is using the file.
@@ -85,7 +90,10 @@ impl Database {
                     .run(&pool)
                     .await
                     .map_err(|e| CacheError::Database(e.into()))?;
-                return Ok(Self { pool, _path: path });
+                return Ok(Self {
+                    pool,
+                    recovered_path,
+                });
             }
 
             // Some other migration failure (corruption, a partially-applied
@@ -94,6 +102,9 @@ impl Database {
             // remains last-resort recovery if a process that already opened
             // the pool is still using the file.
             error!(error = %err, "Failed to migrate the database. Attempting to recreate the database.");
+            if migrate_error_sqlx(&err).is_some_and(is_corruption_error) {
+                recovered_path = Some(path.clone());
+            }
             pool.close().await;
             remove_sqlite_files(&path);
 
@@ -104,11 +115,14 @@ impl Database {
             }
             return Ok(Self {
                 pool: new_pool,
-                _path: path,
+                recovered_path,
             });
         }
 
-        Ok(Self { pool, _path: path })
+        Ok(Self {
+            pool,
+            recovered_path,
+        })
     }
 
     /// Recreate a corrupt database file under the init lock.
@@ -130,7 +144,12 @@ impl Database {
                     .await
                 {
                     Ok(res) if res.eq_ignore_ascii_case("ok") => match migrator.run(&pool).await {
-                        Ok(()) => return Ok(Self { pool, _path: path }),
+                        Ok(()) => {
+                            return Ok(Self {
+                                pool,
+                                recovered_path: None,
+                            });
+                        }
                         Err(err) if migrate_error_is_shmmap(&err) => {
                             pool.close().await;
                             let pool = fall_back_to_delete_mode(&path, &err).await?;
@@ -138,7 +157,10 @@ impl Database {
                                 .run(&pool)
                                 .await
                                 .map_err(|e| CacheError::Database(e.into()))?;
-                            return Ok(Self { pool, _path: path });
+                            return Ok(Self {
+                                pool,
+                                recovered_path: None,
+                            });
                         }
                         Err(err) if migrate_error_sqlx(&err).is_some_and(is_corruption_error) => {
                             pool.close().await;
@@ -174,7 +196,10 @@ impl Database {
                     .run(&pool)
                     .await
                     .map_err(|e| CacheError::Database(e.into()))?;
-                return Ok(Self { pool, _path: path });
+                return Ok(Self {
+                    pool,
+                    recovered_path: Some(path),
+                });
             }
             error!(
                 "Migration failed after recreating corrupt database: {}",
@@ -183,7 +208,15 @@ impl Database {
             return Err(CacheError::Database(err.into()));
         }
 
-        Ok(Self { pool, _path: path })
+        Ok(Self {
+            pool,
+            recovered_path: Some(path),
+        })
+    }
+
+    /// Only the caller that actually replaced a corrupt file reports recovery.
+    pub fn recovered_path(&self) -> Option<&Path> {
+        self.recovered_path.as_deref()
     }
 
     /// Get a reference to the connection pool
@@ -641,17 +674,20 @@ mod tests {
             }));
         }
 
+        let mut repairs = 0;
         for handle in handles {
             let recovered = handle
                 .await
                 .unwrap()
                 .expect("concurrent recreate_if_corrupt should succeed");
+            repairs += usize::from(recovered.recovered_path().is_some());
             sqlx::query("INSERT INTO test (name) VALUES ('ok')")
                 .execute(recovered.pool())
                 .await
                 .unwrap();
             recovered.close().await;
         }
+        assert_eq!(repairs, 1);
     }
 
     #[tokio::test]

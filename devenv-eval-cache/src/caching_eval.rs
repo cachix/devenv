@@ -156,20 +156,13 @@ impl CachingEvalService {
         .await
         {
             Ok(new_db) => {
+                let new_pool = db::pool_after_recovery(new_db);
                 let old_pool = {
                     let mut guard = self.pool.write().unwrap_or_else(|e| e.into_inner());
-                    std::mem::replace(&mut *guard, new_db.pool().clone())
+                    std::mem::replace(&mut *guard, new_pool)
                 };
                 self.generation.fetch_add(1, Ordering::Release);
                 old_pool.close().await;
-
-                devenv_activity::message(
-                    devenv_activity::ActivityLevel::Warn,
-                    format!(
-                        "Eval cache database {} was corrupt ({err}); recreated it. This run will re-evaluate and repopulate the cache.",
-                        db_path.display()
-                    ),
-                );
                 true
             }
             Err(recreate_err) => {

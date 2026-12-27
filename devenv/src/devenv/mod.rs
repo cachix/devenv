@@ -676,15 +676,10 @@ impl Devenv {
             eval_cache_pool
                 .get_or_try_init(|| async {
                     let db_path = devenv_dotfile.join(devenv_eval_cache::DB_FILENAME);
-                    let db = devenv_cache_core::db::Database::new(
-                        db_path,
-                        &devenv_eval_cache::db::MIGRATIONS,
-                    )
-                    .await
-                    .map_err(|e| {
+                    let pool = devenv_eval_cache::db::open(db_path).await.map_err(|e| {
                         miette::miette!("Failed to initialize eval cache database: {}", e)
                     })?;
-                    Ok::<_, miette::Report>(Arc::new(std::sync::RwLock::new(db.pool().clone())))
+                    Ok::<_, miette::Report>(Arc::new(std::sync::RwLock::new(pool)))
                 })
                 .await?;
         }
