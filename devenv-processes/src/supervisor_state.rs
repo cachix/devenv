@@ -90,6 +90,17 @@ impl FailureState {
             ExitStatus::Failure => Self::Unresolved,
         }
     }
+
+    /// A later retry cannot establish that the worker observed at the end of
+    /// the script survived. This also covers a delayed wakeup after teardown.
+    pub fn failed_since(self, at_finish: Self) -> bool {
+        at_finish == Self::Unresolved
+            || match self {
+                Self::None => false,
+                Self::Unresolved => true,
+                Self::UnprobedRetry(_) => self != at_finish,
+            }
+    }
 }
 
 /// Snapshot of supervisor state for external observation.
@@ -1339,6 +1350,18 @@ mod tests {
         assert_eq!(state.on_event(Event::StopRequested, now), Action::None);
         assert_eq!(state.on_event(Event::StopRequested, now), Action::None);
         assert_eq!(state.phase(), SupervisorPhase::Stopping);
+    }
+
+    #[test]
+    fn another_retry_during_teardown_is_not_recovery() {
+        let start = Instant::now();
+        let first = FailureState::UnprobedRetry(start);
+        let next = FailureState::UnprobedRetry(start + Duration::from_secs(2));
+        assert!(next.failed_since(first));
+        assert!(next.failed_since(FailureState::None));
+        assert!(FailureState::Unresolved.failed_since(first));
+        assert!(!first.failed_since(first));
+        assert!(!FailureState::None.failed_since(first));
     }
 
     #[test]

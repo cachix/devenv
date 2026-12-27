@@ -9,8 +9,10 @@ use crate::types::{
 };
 use devenv_activity::{Activity, ActivityInstrument, TaskInfo, emit_task_hierarchy, next_id};
 use devenv_core::ports::PortReservations;
+use devenv_processes::supervisor_state::FailureState;
 use devenv_processes::{
-    ExitStatus, ProcessConfig, ProcessPhase, ProcessRunner, StartOutcome, SupervisionMode,
+    ExitStatus, JobStatus, ProcessConfig, ProcessPhase, ProcessRunner, StartOutcome,
+    SupervisionMode,
 };
 use petgraph::algo::{has_path_connecting, toposort};
 use petgraph::graph::{DiGraph, NodeIndex};
@@ -190,6 +192,21 @@ impl std::fmt::Debug for Tasks {
     }
 }
 
+/// Keep the final supervisor snapshots observable after the manager stops
+/// the jobs and removes their live handles.
+#[derive(Default)]
+pub struct TestProcesses {
+    statuses: Vec<(FailureState, tokio::sync::watch::Receiver<JobStatus>)>,
+}
+
+impl TestProcesses {
+    pub fn has_failures(&self) -> bool {
+        self.statuses
+            .iter()
+            .any(|(before, rx)| rx.borrow().failure.failed_since(*before))
+    }
+}
+
 pub struct Tasks {
     pub(crate) roots: Vec<NodeIndex>,
     // Stored for reporting
@@ -306,11 +323,8 @@ impl Tasks {
         self.notify_finished.notified()
     }
 
-    /// Check for failed children still being cleaned up or restarted. After
-    /// teardown these jobs look like normal stops, so sample them before down.
-    pub async fn has_unresolved_process_failure(&self) -> bool {
-        use devenv_processes::supervisor_state::FailureState;
-
+    /// Observe failures from the end of the test script through shutdown.
+    pub async fn test_processes(&self) -> TestProcesses {
         // Only a failed worker without a readiness signal needs a stability
         // check. Share one bounded wait across all recent retries.
         const STABLE_FOR: std::time::Duration = std::time::Duration::from_secs(1);
@@ -324,26 +338,21 @@ impl Tasks {
             }
             let name = crate::types::process_name(&task.task.name);
             if let Some(rx) = self.process_runner.subscribe_status(name).await {
-                match rx.borrow().failure {
-                    FailureState::Unresolved => return true,
+                let before = rx.borrow().failure;
+                statuses.push((before, rx));
+                match before {
+                    FailureState::Unresolved => return TestProcesses { statuses },
                     FailureState::UnprobedRetry(start) => {
                         deadline = deadline.max(Instant::from_std(start) + STABLE_FOR);
                     }
                     FailureState::None => {}
                 }
-                statuses.push(rx);
             }
         }
         if deadline > Instant::now() {
             tokio::time::sleep_until(deadline).await;
         }
-        // A further failure can start another retry during the wait. Do not
-        // extend the deadline indefinitely for a repeatedly crashing worker.
-        statuses.iter().any(|rx| match rx.borrow().failure {
-            FailureState::None => false,
-            FailureState::Unresolved => true,
-            FailureState::UnprobedRetry(start) => start.elapsed() < STABLE_FOR,
-        })
+        TestProcesses { statuses }
     }
 
     /// Get the current task completion status

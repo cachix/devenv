@@ -2683,15 +2683,9 @@ impl Devenv {
             .await;
 
         // ── Phase 6: Stopping processes ─────────────────────────────
-        let unresolved_failure = match self.native_api_server.get() {
-            Some(server) => {
-                server
-                    .manager()
-                    .tasks()
-                    .has_unresolved_process_failure()
-                    .await
-            }
-            None => false,
+        let test_processes = match self.native_api_server.get() {
+            Some(server) => server.manager().tasks().test_processes().await,
+            None => Default::default(),
         };
         if has_processes {
             self.down().await?;
@@ -2709,7 +2703,7 @@ impl Devenv {
         // stop_all preserves terminal failures, including exhausted retries.
         if let Some(server) = self.native_api_server.get() {
             let status = server.manager().tasks().get_completion_status().await;
-            if unresolved_failure || status.has_failures() {
+            if test_processes.has_failures() || status.has_failures() {
                 bail!("A process failed during devenv test");
             }
         }
