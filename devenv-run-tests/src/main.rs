@@ -602,10 +602,7 @@ async fn run_tests_in_directory(args: &RunArgs) -> Result<Vec<TestResult>> {
             let config = resolved.config;
 
             let strict_ports = config.strict_ports.unwrap_or(false);
-            let nix_settings = NixSettings {
-                backend: config.backend.clone(),
-                ..NixSettings::default()
-            };
+            let nix_settings = NixSettings::resolve(Default::default(), &config);
             let nixpkgs_config = config.nixpkgs_config(&nix_settings.system);
             let secret_settings = SecretSettings::resolve(SecretOptions::default(), &config);
             let options = DevenvOptions {
