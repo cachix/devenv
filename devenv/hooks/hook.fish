@@ -3,9 +3,8 @@
 
 # The project dir we last auto-activated. Lets you `exit` a devenv shell back to
 # the parent shell without it immediately re-spawning; cleared once you cd
-# elsewhere. `devenv hook-should-activate` is cheap (static binary), so apart
-# from this guard the hook runs it every prompt — no result caching, so
-# `devenv allow`/`revoke` take effect on the next prompt without a re-`cd`.
+# elsewhere. Recheck project markers and trust on every prompt so changes
+# take effect without a re-`cd`.
 set -q _DEVENV_HOOK_ACTIVATED; or set -g _DEVENV_HOOK_ACTIVATED ""
 # Last directory reported as untrusted, so the "not allowed" hint is shown once
 # per entry rather than on every prompt.
@@ -106,6 +105,33 @@ function _devenv_hook --on-event fish_prompt
     end
 end
 
+# Rust still decides trust, including out-of-tree projects from allow --from.
+function _devenv_hook_may_activate
+    set -l dir (builtin pwd -P)
+    test (count $dir) -eq 1; or return 0
+    while true
+        test -e "$dir/devenv.nix"; and return 0
+        test "$dir" = /; and break
+        set dir (builtin path dirname "$dir"); or return 0
+    end
+
+    set -l home "$DEVENV_HOME"
+    if test -z "$home"
+        if string match -q '/*' -- "$XDG_DATA_HOME"
+            set home "$XDG_DATA_HOME/devenv"
+        else
+            test -n "$HOME"; or return 0
+            set home "$HOME/.local/share/devenv"
+        end
+    end
+    test -e "$home/allowed"; or return 1
+    # A JSON entry with a source can activate without a local marker.
+    # Defer to the CLI on escaped keys, unusual files or read errors.
+    test -f "$home/allowed"; and test -r "$home/allowed"; or return 0
+    string match -rq '"from"|\x5c' <"$home/allowed"
+    test $status -ne 1
+end
+
 # One activation check for $PWD; `_devenv_hook` repeats it after following the
 # user out of a devenv shell.
 function _devenv_hook_check
@@ -114,6 +140,11 @@ function _devenv_hook_check
         return
     end
     set -g _DEVENV_HOOK_ACTIVATED ""
+
+    if not _devenv_hook_may_activate
+        set -g _DEVENV_HOOK_UNTRUSTED ""
+        return
+    end
 
     # Suppress stderr when re-checking the same untrusted PWD (hint already shown).
     set -l project_dir

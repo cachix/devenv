@@ -4,6 +4,7 @@
 
 ### Improvements
 
+- Fish prompts now skip starting devenv when there is no local project or possible out-of-tree binding ([#3367](https://github.com/cachix/devenv/issues/3367)).
 - Updated the bundled SecretSpec CLI and library to 0.22.0.
 - Made cache directory traversal more resilient when directories are renamed during a scan.
 - Machines now accept existing NixOS, nix-darwin, and Home Manager configurations from flake inputs.
