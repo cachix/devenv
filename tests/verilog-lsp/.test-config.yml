@@ -1,0 +1,4 @@
+# Verible's Bazel build fails in the nested Nix sandbox on macOS.
+# Tracked by https://github.com/NixOS/nixpkgs/pull/599663.
+broken_systems:
+  - aarch64-darwin

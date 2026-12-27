@@ -180,7 +180,7 @@ in
               );
               managedConfig = toString cfg.configFile;
               staticInstallKey = builtins.hashString "sha256" (builtins.toJSON {
-                version = 4;
+                version = 5;
                 toolExecutable = executable;
                 gitExecutable = git;
                 configFile = managedConfig;
@@ -222,8 +222,25 @@ in
               installation_key="$static_key"$'\n'"$hooks_dir"$'\n'"$config_path"$'\n'"$config_fingerprint"
 
               hook_fingerprint() {
-                local hook_path="$1"
-                local content target
+                local event="$1" hook_path="$hooks_dir/$1"
+                local content target registered scope name command
+
+                # On Git 2.54+, prek can register a hook in repository or
+                # worktree config alongside an unrelated executable hook.
+                # Ask Git which hooks are active before falling back to shims.
+                if [[ "$tool_executable" == */prek ]] &&
+                   registered="$("$git_executable" hook list --show-scope "$event" 2>/dev/null)"; then
+                  while IFS=$'\t' read -r scope name; do
+                    [[ "$scope" == local || "$scope" == worktree ]] || continue
+                    [[ "$name" != $'disabled\t'"prek-managed-$event" ]] || return 1
+                    [[ "$name" == "prek-managed-$event" ]] || continue
+                    command="$("$git_executable" config --get "hook.$name.command")" || return 1
+                    [[ -n "$command" ]] || return 1
+                    content="$("$git_executable" hash-object --stdin <<< "$command")" || return 1
+                    current_fingerprint="config:$scope:$content"
+                    return 0
+                  done <<< "$registered"
+                fi
 
                 if [ -L "$hook_path" ]; then
                   target="$(readlink "$hook_path")"
@@ -245,7 +262,7 @@ in
                 local -a manifest_lines=()
                 current_manifest=
                 for hook in ${lib.escapeShellArgs expectedHooks}; do
-                  if ! hook_fingerprint "$hooks_dir/$hook"; then
+                  if ! hook_fingerprint "$hook"; then
                     return 1
                   fi
                   manifest_lines+=("$hook $current_fingerprint")
@@ -290,7 +307,7 @@ in
 
               new_manifest="$(mktemp "$state_dir/hooks.new.XXXXXX")"
               if ! build_manifest; then
-                echo 1>&2 "devenv: git-hooks installer did not create every expected hook"
+                echo 1>&2 "devenv: git-hooks installer did not activate every expected hook"
                 exit 1
               fi
               printf '%s\n' "$current_manifest" > "$new_manifest"

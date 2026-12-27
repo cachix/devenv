@@ -37,11 +37,6 @@ if [ "$(git config --local --get core.hooksPath 2>/dev/null || true)" != ".git/h
   exit 1
 fi
 
-if ! test -f .git/hooks/pre-commit; then
-  echo "pre-commit hook was not installed in .git/hooks"
-  exit 1
-fi
-
 printf 'initial\n' > tracked.txt
 git add tracked.txt
 git -c user.name=test -c user.email=test@example.com commit -q -m init

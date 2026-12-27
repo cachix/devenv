@@ -227,6 +227,18 @@ mod tests {
     }
 
     #[test]
+    fn parses_config_without_newer_optional_fields() {
+        let config: DotenvConfig =
+            serde_json::from_str(r#"{"enable":false,"filename":".env","disableHint":false}"#)
+                .unwrap();
+
+        assert!(!config.enable);
+        assert!(!config.substitution);
+        assert!(config.reserved_names.is_empty());
+        assert!(!config.disable_hint);
+    }
+
+    #[test]
     fn loads_full_dotenv_syntax_and_layers_files() {
         let root = TempDir::new().unwrap();
         fs::create_dir(root.path().join("config")).unwrap();

@@ -10,6 +10,9 @@ in
   languages.standardml.enable = lib.mkForce (!pkgs.stdenv.hostPlatform.isAarch64);
   # https://github.com/NixOS/nixpkgs/issues/297019
   languages.purescript.enable = lib.mkForce (!pkgs.stdenv.hostPlatform.isAarch64);
+  # Nixpkgs pairs this snapshot with ghc912. Selecting ghc9124 instead
+  # builds ghcide with plain GHC 9.12.4, which panics in lookupIdSubst.
+  languages.haskell.lsp.package = lib.mkIf (pkgs.ghc.version == "9.12.4.20261102") pkgs.haskell-language-server;
   android.enable = lib.mkForce (pkgs.stdenv.hostPlatform.isLinux && !pkgs.stdenv.hostPlatform.isAarch64);
   # Doesn't build on macOS or ARM.
   languages.odin.enable = lib.mkForce (!(pkgs.stdenv.hostPlatform.isDarwin || (pkgs.stdenv.hostPlatform.isLinux && pkgs.stdenv.hostPlatform.isAarch64)));
@@ -19,6 +22,9 @@ in
   languages.swift.enable = lib.mkForce pkgs.stdenv.hostPlatform.isDarwin;
   # lobster is marked broken on macOS
   languages.lobster.enable = lib.mkForce (!pkgs.stdenv.hostPlatform.isDarwin);
+  # Verible's Bazel build fails in the nested Nix sandbox on macOS.
+  # https://github.com/NixOS/nixpkgs/pull/599663
+  languages.verilog.lsp.enable = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin false;
   # These Pkl releases lock the Kotlin DSL plugin bundled with Gradle 9.8.
   languages.pkl.package = lib.mkIf (
     needsOlderGradle && pkgs.pkl.version == "0.32.1"

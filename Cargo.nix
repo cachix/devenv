@@ -9541,6 +9541,12 @@ rec {
             packageId = "regex";
           }
           {
+            name = "rustix";
+            packageId = "rustix 1.1.4";
+            target = { target, features }: (target."unix" or false);
+            features = [ "net" ];
+          }
+          {
             name = "schemars";
             packageId = "schemars 1.2.1";
           }
@@ -20663,8 +20669,8 @@ rec {
         workspace_member = null;
         src = pkgs.fetchgit {
           url = "https://github.com/cachix/nix-bindings-rust.git";
-          rev = "bae083c5ac2a71cf6564f17e1fee4ee17a5eb51f";
-          sha256 = "02g5fgw2fy4m9hq93yysjynsyx2md2k5y5bdypgs6600kllk4xka";
+          rev = "701c85ffd571086f49270271aaf1ce35e40424ea";
+          sha256 = "0ig4wifswf9c5j9vz5rz6cpjwim3z7vqwdf22xi9d6gxghgjj5x7";
         };
         libName = "nix_bindings_bindgen_raw";
         buildDependencies = [
@@ -20686,8 +20692,8 @@ rec {
         workspace_member = null;
         src = pkgs.fetchgit {
           url = "https://github.com/cachix/nix-bindings-rust.git";
-          rev = "bae083c5ac2a71cf6564f17e1fee4ee17a5eb51f";
-          sha256 = "02g5fgw2fy4m9hq93yysjynsyx2md2k5y5bdypgs6600kllk4xka";
+          rev = "701c85ffd571086f49270271aaf1ce35e40424ea";
+          sha256 = "0ig4wifswf9c5j9vz5rz6cpjwim3z7vqwdf22xi9d6gxghgjj5x7";
         };
         libName = "nix_bindings_expr";
         dependencies = [
@@ -20728,6 +20734,12 @@ rec {
             packageId = "tempfile";
           }
         ];
+        buildDependencies = [
+          {
+            name = "pkg-config";
+            packageId = "pkg-config";
+          }
+        ];
 
       };
       "nix-bindings-fetchers" = rec {
@@ -20737,8 +20749,8 @@ rec {
         workspace_member = null;
         src = pkgs.fetchgit {
           url = "https://github.com/cachix/nix-bindings-rust.git";
-          rev = "bae083c5ac2a71cf6564f17e1fee4ee17a5eb51f";
-          sha256 = "02g5fgw2fy4m9hq93yysjynsyx2md2k5y5bdypgs6600kllk4xka";
+          rev = "701c85ffd571086f49270271aaf1ce35e40424ea";
+          sha256 = "0ig4wifswf9c5j9vz5rz6cpjwim3z7vqwdf22xi9d6gxghgjj5x7";
         };
         libName = "nix_bindings_fetchers";
         dependencies = [
@@ -20780,8 +20792,8 @@ rec {
         workspace_member = null;
         src = pkgs.fetchgit {
           url = "https://github.com/cachix/nix-bindings-rust.git";
-          rev = "bae083c5ac2a71cf6564f17e1fee4ee17a5eb51f";
-          sha256 = "02g5fgw2fy4m9hq93yysjynsyx2md2k5y5bdypgs6600kllk4xka";
+          rev = "701c85ffd571086f49270271aaf1ce35e40424ea";
+          sha256 = "0ig4wifswf9c5j9vz5rz6cpjwim3z7vqwdf22xi9d6gxghgjj5x7";
         };
         libName = "nix_bindings_flake";
         dependencies = [
@@ -20835,8 +20847,8 @@ rec {
         workspace_member = null;
         src = pkgs.fetchgit {
           url = "https://github.com/cachix/nix-bindings-rust.git";
-          rev = "bae083c5ac2a71cf6564f17e1fee4ee17a5eb51f";
-          sha256 = "02g5fgw2fy4m9hq93yysjynsyx2md2k5y5bdypgs6600kllk4xka";
+          rev = "701c85ffd571086f49270271aaf1ce35e40424ea";
+          sha256 = "0ig4wifswf9c5j9vz5rz6cpjwim3z7vqwdf22xi9d6gxghgjj5x7";
         };
         libName = "nix_bindings_store";
         dependencies = [
@@ -20872,8 +20884,8 @@ rec {
         workspace_member = null;
         src = pkgs.fetchgit {
           url = "https://github.com/cachix/nix-bindings-rust.git";
-          rev = "bae083c5ac2a71cf6564f17e1fee4ee17a5eb51f";
-          sha256 = "02g5fgw2fy4m9hq93yysjynsyx2md2k5y5bdypgs6600kllk4xka";
+          rev = "701c85ffd571086f49270271aaf1ce35e40424ea";
+          sha256 = "0ig4wifswf9c5j9vz5rz6cpjwim3z7vqwdf22xi9d6gxghgjj5x7";
         };
         libName = "nix_bindings_util";
         dependencies = [
@@ -20899,8 +20911,8 @@ rec {
         workspace_member = null;
         src = pkgs.fetchgit {
           url = "https://github.com/cachix/nix-bindings-rust.git";
-          rev = "bae083c5ac2a71cf6564f17e1fee4ee17a5eb51f";
-          sha256 = "02g5fgw2fy4m9hq93yysjynsyx2md2k5y5bdypgs6600kllk4xka";
+          rev = "701c85ffd571086f49270271aaf1ce35e40424ea";
+          sha256 = "0ig4wifswf9c5j9vz5rz6cpjwim3z7vqwdf22xi9d6gxghgjj5x7";
         };
         libName = "nix_cmd";
         dependencies = [

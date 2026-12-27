@@ -14,6 +14,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::fs;
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tracing::info;
 
@@ -395,7 +396,15 @@ impl ExternalManager {
     async fn write_wrapper_script(&self) -> Result<()> {
         // Pass both the store path and process names as argv. Embedding them in
         // shell text would reinterpret whitespace and shell metacharacters.
-        let script = "#!/usr/bin/env bash\nexec \"$@\"\n";
+        let script = r#"#!/usr/bin/env bash
+if [[ $1 == --wait-for-launch ]]; then
+    shift
+    IFS= read -r ready || exit 1
+    [[ $ready == 1 ]] || exit 1
+    exec </dev/null
+fi
+exec "$@"
+"#;
 
         let wrapper = self.wrapper_script();
         fs::write(&wrapper, script).await.into_diagnostic()?;
@@ -431,6 +440,16 @@ impl ExternalManager {
     /// Start the configured external manager in an independent OS process
     /// scope and return after its detached state has been published.
     pub async fn start_background(&self, request: BackgroundStartRequest) -> Result<()> {
+        self.start_background_with(request, |_| Ok(())).await
+    }
+
+    /// Run `before_launch` with the captured scope while the launcher
+    /// waits for authorization. If setup fails, closing the pipe aborts startup.
+    pub async fn start_background_with(
+        &self,
+        request: BackgroundStartRequest,
+        before_launch: impl FnOnce(&ProcessScope) -> Result<()>,
+    ) -> Result<()> {
         // Serialize the check, launch, and state publication with `down` and
         // other cold starts from concurrent CLI processes.
         #[cfg(unix)]
@@ -471,6 +490,7 @@ impl ExternalManager {
         let wrapper = self.wrapper_script();
         let mut cmd = Command::new("bash");
         cmd.arg(&wrapper)
+            .arg("--wait-for-launch")
             .arg(&launch.launcher_script)
             .args(&request.processes);
 
@@ -482,7 +502,7 @@ impl ExternalManager {
         // Manager-specific Nix launchers may translate this generic residence
         // hint into their own flags or environment variables.
         cmd.env(BACKGROUND_ENV, "1");
-        cmd.stdin(Stdio::null());
+        cmd.stdin(Stdio::piped());
         let prepared_scope = PreparedProcessScope::prepare_tokio(&mut cmd).into_diagnostic()?;
 
         let mut process = if request.log_to_file {
@@ -512,12 +532,22 @@ impl ExternalManager {
             stop_command: launch.stop_command.clone(),
             scope: scope.clone(),
         };
-        let persist_result = async {
+        let start_result = async {
+            let mut launch = process
+                .stdin
+                .take()
+                .ok_or_else(|| miette::miette!("Missing external manager launch pipe"))?;
+            before_launch(&scope)?;
             self.write_state(&state).await?;
-            self.write_legacy_pid_marker(pid).await
+            self.write_legacy_pid_marker(pid).await?;
+            launch
+                .write_all(b"1\n")
+                .await
+                .into_diagnostic()
+                .wrap_err("Failed to authorize external manager startup")
         }
         .await;
-        if let Err(error) = persist_result {
+        if let Err(error) = start_result {
             let cleanup_scope = scope.clone();
             let _ = tokio::task::spawn_blocking(move || {
                 let _ = cleanup_scope.force_kill();
@@ -709,6 +739,50 @@ mod tests {
         permissions.set_mode(0o755);
         std::fs::set_permissions(&path, permissions).expect("make script executable");
         path
+    }
+
+    #[tokio::test]
+    async fn failed_setup_aborts_background_launch() {
+        let state_dir = tempfile::tempdir().expect("state directory");
+        let runtime = tempfile::tempdir().expect("runtime directory");
+        let launcher = write_executable_script(
+            state_dir.path(),
+            "manager",
+            r#": > "${0%/*}/started"
+exec sleep 300"#,
+        );
+        let manager = ExternalManager::new(
+            ManagerDescriptor::resolve(
+                "test-manager",
+                Some(ManagerCapabilities {
+                    background_start: true,
+                    ..ManagerCapabilities::default()
+                }),
+                Some(ManagerAdapter::default()),
+            ),
+            launcher,
+            None,
+            state_dir.path().into(),
+            runtime.path().into(),
+        );
+        let error = manager
+            .start_background_with(BackgroundStartRequest::default(), |_| {
+                bail!("setup failed");
+            })
+            .await
+            .expect_err("failed setup must abort startup");
+        assert_eq!(error.to_string(), "setup failed");
+        assert!(!state_dir.path().join("started").exists());
+        assert!(!ExternalManager::state_exists(
+            state_dir.path(),
+            runtime.path()
+        ));
+
+        manager
+            .start_background(BackgroundStartRequest::default())
+            .await
+            .expect("start after failed setup");
+        manager.stop().await.expect("stop the manager");
     }
 
     fn state_for_scope(scope: ProcessScope) -> ExternalManagerState {

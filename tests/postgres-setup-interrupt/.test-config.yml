@@ -1,0 +1,4 @@
+# Builds the generated setup script with mocked pg_ctl. No devenv shell.
+use_shell: false
+use_tmp_dir: false
+git_init: false

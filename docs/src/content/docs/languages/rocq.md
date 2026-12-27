@@ -79,7 +79,7 @@ boolean
 *Default:*
 
 ```nix
-false
+config.languages.rocq.enable && config.languages.rocq.lsp.package != null
 ```
 
 
@@ -99,19 +99,21 @@ true
 
 
 
-The coq-lsp package to use. Rocq Prover LSP package to use.
+The Rocq language server package. VsRocq provides ` vsrocqtop ` for the
+VsRocq editor extension. If VsRocq is unavailable, devenv uses
+` coq-lsp ` when available or leaves the server disabled.
 
 
 
 *Type:*
-package
+null or package
 
 
 
 *Default:*
 
 ```nix
-pkgs.rocqPackages.coq-lsp
+pkgs.rocqPackages.vsrocq-language-server or (pkgs.rocqPackages.coq-lsp or null)
 ```
 
 *Declared by:*

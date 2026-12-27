@@ -577,6 +577,18 @@ rec {
       shell = config.shell;
       # Older pinned modules predate the optional localhost proxy.
       processProxyEnabled = config.process.proxy.enable or false;
+      # Evaluate only the dotenv fields the CLI consumes. Older pinned modules
+      # do not declare all current options, and their internal resolved option
+      # is undefined when the integration is disabled.
+      dotenvConfig = {
+        enable = config.dotenv.enable or false;
+        filename = config.dotenv.filename or ".env";
+        substitution = config.dotenv.substitution or false;
+        reservedNames = config.dotenv.reservedNames or [ ];
+        disableHint = config.dotenv.disableHint or false;
+      };
+      # Older modules do not report manager-specific detachment flags.
+      processManagerDetach = config.process.manager.detach or false;
       optionsJSON = options.optionsJSON;
       info = config.info;
       ci = config.ciDerivation;

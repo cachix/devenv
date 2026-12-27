@@ -50,13 +50,23 @@ printf '0\n' > "$git_count_file"
 export DEVENV_GIT_HOOKS_COUNT_FILE="$git_count_file"
 run_install "$trace_dir/hit.json" >/dev/null
 unset DEVENV_GIT_HOOKS_COUNT_FILE
-if [ "$(cat "$git_count_file")" != 2 ]; then
-  echo "expected a cache hit to invoke Git only for hooks-dir resolution and hook hashing" >&2
+# One path lookup, one registration lookup, and a hash. Config hooks
+# also require reading the registered command.
+expected_queries=3
+if original_command="$(git config --get hook.prek-managed-pre-commit.command)"; then
+  expected_queries=4
+fi
+if [ "$(cat "$git_count_file")" != "$expected_queries" ]; then
+  echo "unexpected number of Git calls for a cache hit" >&2
   exit 1
 fi
 hit_ms="$(task_duration_ms "$trace_dir/hit.json" devenv:git-hooks:install)"
 
-printf '\n# user modification\n' >> "$hook_path"
+if [ -n "$original_command" ]; then
+  git config hook.prek-managed-pre-commit.command false
+else
+  printf '\n# user modification\n' >> "$hook_path"
+fi
 output="$(run_install "$trace_dir/stale-hook.json")"
 stale_hook_ms="$(task_duration_ms "$trace_dir/stale-hook.json" devenv:git-hooks:install)"
 if [ "$(cat "$count_file")" != 2 ]; then
@@ -67,6 +77,10 @@ if ! grep -q 'decision=stale_hook' <<< "$output"; then
   echo "expected a modified hook to log decision=stale_hook" >&2
   echo "$output" >&2
   exit 1
+fi
+
+if [ -n "${original_command:-}" ]; then
+  test "$(git config --get hook.prek-managed-pre-commit.command)" = "$original_command"
 fi
 
 git config core.hooksPath .custom-hooks
@@ -80,7 +94,9 @@ if ! grep -q 'decision=miss' <<< "$output"; then
   echo "$output" >&2
   exit 1
 fi
-if [ ! -x .custom-hooks/pre-commit ]; then
+if [ -n "${original_command:-}" ]; then
+  test "$(git config --get hook.prek-managed-pre-commit.command)" = "$original_command"
+elif [ ! -x .custom-hooks/pre-commit ]; then
   echo "expected the hook to be reinstalled at the new repository target" >&2
   exit 1
 fi
@@ -99,6 +115,21 @@ if ! grep -q 'decision=miss' <<< "$output"; then
   echo "expected changed generated config content to log decision=miss" >&2
   echo "$output" >&2
   exit 1
+fi
+
+if [ -n "$original_command" ]; then
+  # The command alone is insufficient if Git no longer runs it for this event.
+  git config --unset hook.prek-managed-pre-commit.event
+  output="$(run_install "$trace_dir/missing-event.json" --mode single)"
+  grep -q 'decision=stale_hook' <<< "$output"
+  git hook list pre-commit | grep -Fxq 'prek-managed-pre-commit'
+
+  git config hook.prek-managed-pre-commit.enabled false
+  if run_install "$trace_dir/disabled.json" --mode single >/dev/null; then
+    echo "expected a disabled registration to fail verification" >&2
+    exit 1
+  fi
+  git config --unset hook.prek-managed-pre-commit.enabled
 fi
 
 echo "git-hooks install benchmark: hit=${hit_ms}ms stale_hook=${stale_hook_ms}ms"
