@@ -225,12 +225,12 @@ async fn add_watch_paths(devenv: &Devenv, watcher: &WatcherHandle) {
     let dotfile = devenv.dotfile().to_path_buf();
 
     if let Some(cache_key) = devenv.shell_cache_key()
-        && watch_by_key(pool, &cache_key.key_hash, watcher, &dotfile).await
+        && watch_by_key(&pool, &cache_key.key_hash, watcher, &dotfile).await
     {
         return;
     }
 
-    watch_all_tracked(pool, watcher, &dotfile).await;
+    watch_all_tracked(&pool, watcher, &dotfile).await;
 }
 
 async fn watch_by_key(

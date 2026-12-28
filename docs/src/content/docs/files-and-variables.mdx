@@ -40,6 +40,17 @@ require_version: ">=2.1"
 
 See [devenv.yaml reference](/reference/yaml-options/#require_version) for details.
 
+<VersionCompatibility version="2.4.1" kind="changed">
+devenv once again evaluates `devenv.nix` in pure mode by default.
+Use `pkgs.stdenv.hostPlatform.system` in place of `builtins.currentSystem`.
+Read environment variables in shell scripts when possible.
+During pure evaluation, `builtins.getEnv` returns an empty string for ambient variables
+and `builtins.currentTime` is unavailable. You can still read local project files.
+</VersionCompatibility>
+
+If your project needs impure evaluation, set `impure: true` in `devenv.yaml` or pass
+`--impure` for one command. Use `--no-impure` to override the project setting.
+
 ### devenv.lock
 
 Pinned [inputs](/inputs/), making sure your developer environment is reproducible.

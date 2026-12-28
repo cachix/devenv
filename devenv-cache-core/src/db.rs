@@ -1,5 +1,8 @@
 use crate::error::{CacheError, CacheResult};
-use libsqlite3_sys::{SQLITE_BUSY, SQLITE_IOERR_DELETE_NOENT, SQLITE_IOERR_SHMMAP, SQLITE_LOCKED};
+use libsqlite3_sys::{
+    SQLITE_BUSY, SQLITE_CORRUPT, SQLITE_IOERR_DELETE_NOENT, SQLITE_IOERR_SHMMAP, SQLITE_LOCKED,
+    SQLITE_NOTADB,
+};
 use sqlx::migrate::{MigrateError, Migrator};
 use sqlx::sqlite::{
     SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
@@ -13,7 +16,7 @@ use tracing::{debug, error, trace, warn};
 #[derive(Debug, Clone)]
 pub struct Database {
     pool: SqlitePool,
-    _path: PathBuf,
+    recovered_path: Option<PathBuf>,
 }
 
 impl Database {
@@ -40,9 +43,20 @@ impl Database {
         // shared-memory support the VFS doesn't always have (e.g. some
         // virtiofs/9p/network mounts). See
         // https://github.com/cachix/devenv/issues/2947.
+        let mut recovered_path = None;
         let pool = match open_pool(&path, SqliteJournalMode::Wal).await {
             Ok(pool) => pool,
             Err(e) if is_shmmap_error(&e) => fall_back_to_delete_mode(&path, &e).await?,
+            Err(e) if is_corruption_error(&e) => {
+                error!(
+                    error = %e,
+                    path = %path.display(),
+                    "Database file is corrupt on open. Attempting to recreate the database."
+                );
+                recovered_path = Some(path.clone());
+                remove_sqlite_files(&path);
+                open_pool_with_fallback(&path).await?
+            }
             Err(e) => return Err(CacheError::Database(e)),
         };
 
@@ -57,7 +71,10 @@ impl Database {
                     .run(&pool)
                     .await
                     .map_err(|e| CacheError::Database(e.into()))?;
-                return Ok(Self { pool, _path: path });
+                return Ok(Self {
+                    pool,
+                    recovered_path,
+                });
             }
 
             // A lock/busy error means another connection is using the file.
@@ -73,7 +90,10 @@ impl Database {
                     .run(&pool)
                     .await
                     .map_err(|e| CacheError::Database(e.into()))?;
-                return Ok(Self { pool, _path: path });
+                return Ok(Self {
+                    pool,
+                    recovered_path,
+                });
             }
 
             // Some other migration failure (corruption, a partially-applied
@@ -82,23 +102,121 @@ impl Database {
             // remains last-resort recovery if a process that already opened
             // the pool is still using the file.
             error!(error = %err, "Failed to migrate the database. Attempting to recreate the database.");
+            if migrate_error_sqlx(&err).is_some_and(is_corruption_error) {
+                recovered_path = Some(path.clone());
+            }
             pool.close().await;
             remove_sqlite_files(&path);
 
-            let new_pool = open_pool(&path, SqliteJournalMode::Wal)
-                .await
-                .map_err(CacheError::Database)?;
+            let new_pool = open_pool_with_fallback(&path).await?;
             if let Err(e) = migrator.run(&new_pool).await {
                 error!("Migration failed after recreating database: {}", e);
                 return Err(CacheError::Database(e.into()));
             }
             return Ok(Self {
                 pool: new_pool,
-                _path: path,
+                recovered_path,
             });
         }
 
-        Ok(Self { pool, _path: path })
+        Ok(Self {
+            pool,
+            recovered_path,
+        })
+    }
+
+    /// Recreate a corrupt database file under the init lock.
+    ///
+    /// Checks `PRAGMA integrity_check(1)` and migrations first so that if
+    /// another process already recreated a healthy database while we waited
+    /// for the lock, we reuse it instead of deleting it again.
+    pub async fn recreate_if_corrupt(path: PathBuf, migrator: &Migrator) -> CacheResult<Self> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+
+        let _init_lock = acquire_init_lock(&path).await?;
+
+        match open_pool_with_fallback(&path).await {
+            Ok(pool) => {
+                match sqlx::query_scalar::<_, String>("PRAGMA integrity_check(1)")
+                    .fetch_one(&pool)
+                    .await
+                {
+                    Ok(res) if res.eq_ignore_ascii_case("ok") => match migrator.run(&pool).await {
+                        Ok(()) => {
+                            return Ok(Self {
+                                pool,
+                                recovered_path: None,
+                            });
+                        }
+                        Err(err) if migrate_error_is_shmmap(&err) => {
+                            pool.close().await;
+                            let pool = fall_back_to_delete_mode(&path, &err).await?;
+                            migrator
+                                .run(&pool)
+                                .await
+                                .map_err(|e| CacheError::Database(e.into()))?;
+                            return Ok(Self {
+                                pool,
+                                recovered_path: None,
+                            });
+                        }
+                        Err(err) if migrate_error_sqlx(&err).is_some_and(is_corruption_error) => {
+                            pool.close().await;
+                        }
+                        Err(err) => {
+                            pool.close().await;
+                            return Err(CacheError::Database(err.into()));
+                        }
+                    },
+                    Ok(_) => {
+                        pool.close().await;
+                    }
+                    Err(e) if is_corruption_error(&e) => {
+                        pool.close().await;
+                    }
+                    Err(e) => {
+                        pool.close().await;
+                        return Err(CacheError::Database(e));
+                    }
+                }
+            }
+            Err(CacheError::Database(ref e)) if is_corruption_error(e) => {}
+            Err(e) => return Err(e),
+        }
+
+        remove_sqlite_files(&path);
+        let pool = open_pool_with_fallback(&path).await?;
+        if let Err(err) = migrator.run(&pool).await {
+            if migrate_error_is_shmmap(&err) {
+                pool.close().await;
+                let pool = fall_back_to_delete_mode(&path, &err).await?;
+                migrator
+                    .run(&pool)
+                    .await
+                    .map_err(|e| CacheError::Database(e.into()))?;
+                return Ok(Self {
+                    pool,
+                    recovered_path: Some(path),
+                });
+            }
+            error!(
+                "Migration failed after recreating corrupt database: {}",
+                err
+            );
+            return Err(CacheError::Database(err.into()));
+        }
+
+        Ok(Self {
+            pool,
+            recovered_path: Some(path),
+        })
+    }
+
+    /// Only the caller that actually replaced a corrupt file reports recovery.
+    pub fn recovered_path(&self) -> Option<&Path> {
+        self.recovered_path.as_deref()
     }
 
     /// Get a reference to the connection pool
@@ -135,6 +253,14 @@ async fn open_pool(
         .max_connections(MAX_CONNECTIONS)
         .connect_with(options)
         .await
+}
+
+async fn open_pool_with_fallback(path: &Path) -> CacheResult<SqlitePool> {
+    match open_pool(path, SqliteJournalMode::Wal).await {
+        Ok(pool) => Ok(pool),
+        Err(e) if is_shmmap_error(&e) => fall_back_to_delete_mode(path, &e).await,
+        Err(e) => Err(CacheError::Database(e)),
+    }
 }
 
 /// Log the fallback and reopen in DELETE mode. Shared by the connect-time and
@@ -175,6 +301,15 @@ fn sqlite_error_code(error: &sqlx::Error) -> Option<i32> {
         sqlx::Error::Database(db_err) => db_err.code()?.parse().ok(),
         _ => None,
     }
+}
+
+/// True if the error indicates SQLite database corruption (`SQLITE_CORRUPT`,
+/// any `SQLITE_CORRUPT_*` extended code, or `SQLITE_NOTADB`).
+///
+/// Never matches `SQLITE_BUSY`, `SQLITE_LOCKED`, or `SQLITE_IOERR_*`.
+pub fn is_corruption_error(error: &sqlx::Error) -> bool {
+    sqlite_error_code(error)
+        .is_some_and(|code| matches!(code & 0xff, SQLITE_CORRUPT | SQLITE_NOTADB))
 }
 
 /// SQLITE_BUSY / SQLITE_LOCKED, plus the I/O error SQLite emits when a
@@ -450,6 +585,132 @@ mod tests {
         )));
         reader.rollback().await.unwrap();
         db.close().await;
+    }
+
+    #[derive(Debug)]
+    struct FakeDbError {
+        code: i32,
+    }
+
+    impl std::fmt::Display for FakeDbError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "sqlite error {}", self.code)
+        }
+    }
+
+    impl std::error::Error for FakeDbError {}
+
+    impl sqlx::error::DatabaseError for FakeDbError {
+        fn message(&self) -> &str {
+            "fake sqlite error"
+        }
+
+        fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+            Some(std::borrow::Cow::Owned(self.code.to_string()))
+        }
+
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+
+        fn kind(&self) -> sqlx::error::ErrorKind {
+            sqlx::error::ErrorKind::Other
+        }
+    }
+
+    #[test]
+    fn is_corruption_error_matches_corrupt_and_notadb_only() {
+        let make_err = |code: i32| sqlx::Error::Database(Box::new(FakeDbError { code }));
+
+        assert!(is_corruption_error(&make_err(
+            libsqlite3_sys::SQLITE_CORRUPT
+        )));
+        assert!(is_corruption_error(&make_err(
+            libsqlite3_sys::SQLITE_CORRUPT_INDEX
+        )));
+        assert!(is_corruption_error(&make_err(
+            libsqlite3_sys::SQLITE_NOTADB
+        )));
+
+        assert!(!is_corruption_error(&make_err(libsqlite3_sys::SQLITE_BUSY)));
+        assert!(!is_corruption_error(&make_err(
+            libsqlite3_sys::SQLITE_BUSY_SNAPSHOT
+        )));
+        assert!(!is_corruption_error(&make_err(
+            libsqlite3_sys::SQLITE_LOCKED
+        )));
+        assert!(!is_corruption_error(&make_err(
+            libsqlite3_sys::SQLITE_IOERR_DELETE_NOENT
+        )));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn recreate_if_corrupt_concurrent_tasks_recover_cleanly() {
+        let temp_dir = TempDir::new().unwrap();
+        let db_path = temp_dir.path().join("test.db");
+        let migrator = create_migrator(&temp_dir).await;
+        let db = Database::new(db_path.clone(), &migrator).await.unwrap();
+        db.close().await;
+
+        // Overwrite with garbage bytes so SQLite reports SQLITE_NOTADB / corruption.
+        std::fs::write(&db_path, b"not a valid sqlite database file at all").unwrap();
+
+        let migrations_dir = temp_dir.path().join("migrations");
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let path = db_path.clone();
+            let dir = migrations_dir.clone();
+            handles.push(tokio::spawn(async move {
+                let migrator = Migrator::new(dir).await.unwrap();
+                Database::recreate_if_corrupt(path, &migrator).await
+            }));
+        }
+
+        let mut repairs = 0;
+        for handle in handles {
+            let recovered = handle
+                .await
+                .unwrap()
+                .expect("concurrent recreate_if_corrupt should succeed");
+            repairs += usize::from(recovered.recovered_path().is_some());
+            sqlx::query("INSERT INTO test (name) VALUES ('ok')")
+                .execute(recovered.pool())
+                .await
+                .unwrap();
+            recovered.close().await;
+        }
+        assert_eq!(repairs, 1);
+    }
+
+    #[tokio::test]
+    async fn recreate_if_corrupt_preserves_healthy_database() {
+        let temp_dir = TempDir::new().unwrap();
+        let db_path = temp_dir.path().join("test.db");
+        let migrator = create_migrator(&temp_dir).await;
+        let db = Database::new(db_path.clone(), &migrator).await.unwrap();
+        sqlx::query("INSERT INTO test (name) VALUES ('preserved')")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        db.close().await;
+
+        let reopened = Database::recreate_if_corrupt(db_path, &migrator)
+            .await
+            .unwrap();
+        let name: String = sqlx::query_scalar("SELECT name FROM test")
+            .fetch_one(reopened.pool())
+            .await
+            .unwrap();
+        assert_eq!(name, "preserved");
+        reopened.close().await;
     }
 
     async fn create_migrator(temp_dir: &TempDir) -> Migrator {

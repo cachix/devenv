@@ -485,7 +485,7 @@ pub struct Devenv {
     dev_env_cache: std::sync::RwLock<Option<DevEnv>>,
 
     // Eval-cache pool (framework layer concern, used by backends)
-    eval_cache_pool: Arc<OnceCell<SqlitePool>>,
+    eval_cache_pool: Arc<OnceCell<Arc<std::sync::RwLock<SqlitePool>>>>,
 
     // Inputs contributed by evaluation extensions. Retained here so shell
     // lifecycle phases can validate the exact inputs used by evaluation.
@@ -676,15 +676,10 @@ impl Devenv {
             eval_cache_pool
                 .get_or_try_init(|| async {
                     let db_path = devenv_dotfile.join(devenv_eval_cache::DB_FILENAME);
-                    let db = devenv_cache_core::db::Database::new(
-                        db_path,
-                        &devenv_eval_cache::db::MIGRATIONS,
-                    )
-                    .await
-                    .map_err(|e| {
+                    let pool = devenv_eval_cache::db::open(db_path).await.map_err(|e| {
                         miette::miette!("Failed to initialize eval cache database: {}", e)
                     })?;
-                    Ok::<_, miette::Report>(db.pool().clone())
+                    Ok::<_, miette::Report>(Arc::new(std::sync::RwLock::new(pool)))
                 })
                 .await?;
         }
@@ -1735,8 +1730,10 @@ impl Devenv {
     /// Get the eval cache database pool, if initialized.
     ///
     /// The pool is initialized lazily during `assemble()` when eval caching is enabled.
-    pub fn eval_cache_pool(&self) -> Option<&SqlitePool> {
-        self.eval_cache_pool.get()
+    pub fn eval_cache_pool(&self) -> Option<SqlitePool> {
+        self.eval_cache_pool
+            .get()
+            .map(|pool| pool.read().unwrap_or_else(|e| e.into_inner()).clone())
     }
 
     /// Get the bootstrap arguments built at startup.
@@ -2683,6 +2680,10 @@ impl Devenv {
             .await;
 
         // ── Phase 6: Stopping processes ─────────────────────────────
+        let test_processes = match self.native_api_server.get() {
+            Some(server) => server.manager().tasks().test_processes().await,
+            None => Default::default(),
+        };
         if has_processes {
             self.down().await?;
         }
@@ -2693,10 +2694,19 @@ impl Devenv {
         if !result.status.success() {
             message(ActivityLevel::Error, "Tests failed :(");
             bail!("Tests failed");
-        } else {
-            message(ActivityLevel::Info, "Tests passed :)");
-            Ok(())
         }
+
+        // A process can fail after startup while the test script succeeds.
+        // stop_all preserves terminal failures, including exhausted retries.
+        if let Some(server) = self.native_api_server.get() {
+            let status = server.manager().tasks().get_completion_status().await;
+            if test_processes.has_failures() || status.has_failures() {
+                bail!("A process failed during devenv test");
+            }
+        }
+
+        message(ActivityLevel::Info, "Tests passed :)");
+        Ok(())
     }
 
     pub async fn metadata(&self) -> Result<crate::metadata::Metadata> {
