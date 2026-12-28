@@ -1,5 +1,5 @@
 use crate::eval_inputs::{EnvInputDesc, FileInputDesc, Input};
-use devenv_cache_core::{file::TrackedFile, time};
+use devenv_cache_core::{Database, error::CacheResult, file::TrackedFile, time};
 use sqlx::sqlite::{Sqlite, SqliteRow};
 use sqlx::{Acquire, Row, SqlitePool};
 use std::ffi::OsStr;
@@ -16,6 +16,22 @@ pub(crate) fn empty_to_none(s: String) -> Option<String> {
 pub const MIGRATIONS: sqlx::migrate::Migrator = sqlx::migrate!();
 
 pub const DB_FILENAME: &str = "nix-eval-cache.db";
+
+/// Open the evaluation cache and report repairs made during initialization.
+pub async fn open(path: PathBuf) -> CacheResult<SqlitePool> {
+    let db = Database::new(path, &MIGRATIONS).await?;
+    Ok(pool_after_recovery(db))
+}
+
+pub(crate) fn pool_after_recovery(db: Database) -> SqlitePool {
+    if let Some(path) = db.recovered_path() {
+        devenv_activity::message(
+            devenv_activity::ActivityLevel::Warn,
+            format!("recreated corrupt evaluation cache at {}", path.display()),
+        );
+    }
+    db.pool().clone()
+}
 
 /// The row type for the `file_input` table.
 #[derive(Clone, Debug, PartialEq)]
@@ -619,6 +635,36 @@ mod tests {
     use super::*;
     use sqlx::SqlitePool;
     use sqlx::sqlite::SqlitePoolOptions;
+
+    #[tokio::test]
+    async fn corrupt_header_warns_once_on_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(DB_FILENAME);
+        std::fs::write(&path, b"not a SQLite database").unwrap();
+        let (mut events, handle) = devenv_activity::init();
+        let _guard = handle.install();
+
+        for expected in [1, 0] {
+            let pool = open(path.clone()).await.unwrap();
+            let count: i64 = sqlx::query_scalar("SELECT count(*) FROM cached_eval")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(count, 0);
+            pool.close().await;
+
+            let mut warnings = 0;
+            while let Ok(event) = events.try_recv() {
+                if let devenv_activity::ActivityEvent::Message(msg) = event
+                    && msg.level == devenv_activity::ActivityLevel::Warn
+                    && msg.text.contains(&path.display().to_string())
+                {
+                    warnings += 1;
+                }
+            }
+            assert_eq!(warnings, expected);
+        }
+    }
 
     #[tokio::test]
     async fn test_recursive_tracking_migration_invalidates_existing_evals() {

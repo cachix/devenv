@@ -158,7 +158,7 @@ pub struct NixCBackend {
     nixpkgs_config_path: PathBuf,
 
     nix_log_bridge: Arc<NixLogBridge>,
-    eval_cache_pool: Option<Arc<tokio::sync::OnceCell<sqlx::SqlitePool>>>,
+    eval_cache_pool: Option<Arc<tokio::sync::OnceCell<Arc<std::sync::RwLock<sqlx::SqlitePool>>>>>,
 
     bootstrap_args: Arc<BootstrapArgs>,
     primops: PrimopRegistry,
@@ -214,14 +214,35 @@ fn eval_cache_error_into_miette(e: devenv_eval_cache::Error<miette::Error>) -> m
     }
 }
 
-fn cache_key_for(
+// The C API loads a separate EvalSettings for each evaluator. Keep its
+// overrides and the cache key in sync, including explicit --nix-option values.
+fn purity_settings(settings: &NixSettings) -> [(&'static str, &str); 2] {
+    let mut pure = if settings.impure { "false" } else { "true" };
+    let mut allow_local = "true";
+    for pair in settings.nix_options.chunks_exact(2) {
+        match pair[0].as_str() {
+            "pure-eval" => pure = &pair[1],
+            "pure-eval-allow-local-paths" => allow_local = &pair[1],
+            _ => {}
+        }
+    }
+    [
+        ("pure-eval", pure),
+        ("pure-eval-allow-local-paths", allow_local),
+    ]
+}
+
+fn cache_key_args(
     bootstrap_args: &BootstrapArgs,
     primops: &PrimopRegistry,
-    attr_name: &str,
-) -> EvalCacheKey {
-    let cache_key_args =
-        eval_cache_key_args(bootstrap_args.as_str(), &primops.cache_key_fragment());
-    EvalCacheKey::from_nix_args_str(&cache_key_args, attr_name)
+    settings: &NixSettings,
+) -> String {
+    use std::fmt::Write;
+    let mut args = eval_cache_key_args(bootstrap_args.as_str(), &primops.cache_key_fragment());
+    for (key, value) in purity_settings(settings) {
+        write!(args, ":{key}={value}").expect("writing to a string cannot fail");
+    }
+    args
 }
 
 /// RAII guard that holds the eval-state lock and registers an activity
@@ -264,7 +285,9 @@ impl NixCBackend {
         bootstrap_args: Arc<BootstrapArgs>,
         primops: PrimopRegistry,
         eval_context: EvalContext,
-        eval_cache_pool: Option<Arc<tokio::sync::OnceCell<sqlx::SqlitePool>>>,
+        eval_cache_pool: Option<
+            Arc<tokio::sync::OnceCell<Arc<std::sync::RwLock<sqlx::SqlitePool>>>>,
+        >,
         logger_setup: crate::logger::NixLoggerSetup,
     ) -> Result<Self> {
         let bootstrap_path = extract_bootstrap_files(&paths.dotfile)?;
@@ -280,8 +303,7 @@ impl NixCBackend {
                 &paths.root,
                 &nixpkgs_config_path,
                 &flake_settings,
-                nix_settings.nix_debugger,
-                nix_settings.refresh_fetchers,
+                &nix_settings,
             )?
         };
 
@@ -324,10 +346,8 @@ impl NixCBackend {
         if self.caching_eval_state.get().is_some() {
             return;
         }
-        let cache_key_args = eval_cache_key_args(
-            self.bootstrap_args.as_str(),
-            &self.primops.cache_key_fragment(),
-        );
+        let cache_key_args =
+            cache_key_args(&self.bootstrap_args, &self.primops, &self.nix_settings);
 
         let cached_eval = if let Some(pool_cell) = &self.eval_cache_pool {
             if let Some(pool) = pool_cell.get() {
@@ -352,7 +372,11 @@ impl NixCBackend {
                     },
                     excluded_path_exceptions: vec![self.paths.dotfile.join("state")],
                 };
-                let service = CachingEvalService::with_config(pool.clone(), config.clone());
+                let service = CachingEvalService::with_shared_pool(
+                    pool.clone(),
+                    self.paths.dotfile.join(devenv_eval_cache::DB_FILENAME),
+                    config.clone(),
+                );
                 let invalidation_flag = self.devenv_value_invalidated.clone();
                 CachedEval::with_cache_and_inputs(
                     service,
@@ -383,7 +407,8 @@ impl NixCBackend {
     }
 
     pub fn cache_key(&self, attr_name: &str) -> EvalCacheKey {
-        cache_key_for(&self.bootstrap_args, &self.primops, attr_name)
+        let args = cache_key_args(&self.bootstrap_args, &self.primops, &self.nix_settings);
+        EvalCacheKey::from_nix_args_str(&args, attr_name)
     }
 
     pub fn paths(&self) -> &DevenvPaths {
@@ -414,8 +439,7 @@ impl NixCBackend {
             &self.paths.root,
             &self.nixpkgs_config_path,
             &self.flake_settings,
-            self.nix_settings.nix_debugger,
-            self.nix_settings.refresh_fetchers,
+            &self.nix_settings,
         )
     }
 
@@ -1316,8 +1340,7 @@ impl NixCBackend {
             &self.paths.root,
             &self.nixpkgs_config_path,
             &self.flake_settings,
-            self.nix_settings.nix_debugger,
-            self.nix_settings.refresh_fetchers,
+            &self.nix_settings,
         )?;
         *guard = Some(new_state);
 
@@ -1485,8 +1508,7 @@ fn build_eval_state(
     root: &Path,
     nixpkgs_config_path: &Path,
     flake_settings: &FlakeSettings,
-    enable_debugger: bool,
-    refresh_fetchers: bool,
+    settings: &NixSettings,
 ) -> Result<EvalState> {
     let root_str = root
         .to_str()
@@ -1508,14 +1530,20 @@ fn build_eval_state(
         .to_miette()
         .wrap_err("Failed to configure flakes")?;
 
-    let builder = crate::lock::apply_fetcher_refresh(builder, refresh_fetchers)?;
+    let mut builder = crate::lock::apply_fetcher_refresh(builder, settings.refresh_fetchers)?;
+    for (key, value) in purity_settings(settings) {
+        builder = builder
+            .eval_setting(key, value)
+            .to_miette()
+            .wrap_err_with(|| format!("Failed to configure {key}"))?;
+    }
 
     let mut eval_state = builder
         .build()
         .to_miette()
         .wrap_err("Failed to build eval state")?;
 
-    if enable_debugger {
+    if settings.nix_debugger {
         eval_state
             .enable_debugger()
             .to_miette()
@@ -1720,14 +1748,6 @@ pub fn apply_nix_settings(nix_settings: &NixSettings) -> Result<()> {
             .to_miette()
             .wrap_err("Failed to set system")?;
     }
-    if !nix_settings.impure {
-        settings::set("pure-eval", "true")
-            .to_miette()
-            .wrap_err("Failed to set pure-eval mode")?;
-        settings::set("pure-eval-allow-local-paths", "true")
-            .to_miette()
-            .wrap_err("Failed to set pure-eval-allow-local-paths")?;
-    }
     settings::set("use-registries", "true")
         .to_miette()
         .wrap_err("Failed to set use-registries")?;
@@ -1766,9 +1786,11 @@ pub fn apply_remote_builders(builders: &str) -> Result<()> {
 mod tests {
     use std::sync::Arc;
 
-    use super::{cache_key_for, core_config_watch_paths, write_nixpkgs_config};
+    use super::{cache_key_args, core_config_watch_paths, write_nixpkgs_config};
     use crate::primops::{AllocatePortPrimop, PrimopRegistry};
-    use devenv_core::{PortAllocator, bootstrap_args::BootstrapArgs, config::NixpkgsConfig};
+    use devenv_core::{
+        NixSettings, PortAllocator, bootstrap_args::BootstrapArgs, config::NixpkgsConfig,
+    };
     use serde::Serialize;
     use tempfile::TempDir;
 
@@ -1801,14 +1823,36 @@ mod tests {
         let mut primops = PrimopRegistry::new();
         primops.add(AllocatePortPrimop::new(allocator.clone()));
 
-        let shell_key = cache_key_for(&args, &primops, "shell");
+        let settings = NixSettings::default();
+        let shell_key = cache_key_args(&args, &primops, &settings);
         allocator.set_enabled(true);
-        let up_key = cache_key_for(&args, &primops, "shell");
+        let up_key = cache_key_args(&args, &primops, &settings);
         allocator.set_strict(true);
-        let strict_key = cache_key_for(&args, &primops, "shell");
+        let strict_key = cache_key_args(&args, &primops, &settings);
 
-        assert_ne!(shell_key.key_hash, up_key.key_hash);
-        assert_ne!(up_key.key_hash, strict_key.key_hash);
+        assert_ne!(shell_key, up_key);
+        assert_ne!(up_key, strict_key);
+    }
+
+    #[test]
+    fn cache_key_reflects_evaluator_overrides() {
+        let args = BootstrapArgs::from_serializable(&TinyArgs { version: "test" }).unwrap();
+        let primops = PrimopRegistry::new();
+        let mut settings = NixSettings::default();
+        let key = |settings: &NixSettings| cache_key_args(&args, &primops, settings);
+        let pure = key(&settings);
+        settings
+            .nix_options
+            .extend(["pure-eval".into(), "false".into()]);
+        assert_ne!(pure, key(&settings));
+        settings
+            .nix_options
+            .extend(["pure-eval".into(), "true".into()]);
+        assert_eq!(pure, key(&settings));
+        settings
+            .nix_options
+            .extend(["pure-eval-allow-local-paths".into(), "false".into()]);
+        assert_ne!(pure, key(&settings));
     }
 
     #[test]
