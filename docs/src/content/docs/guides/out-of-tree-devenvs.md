@@ -56,7 +56,7 @@ An out-of-tree source can contain these files and references:
 - YAML imports and inputs
 - Nix modules from the YAML import graph
 
-:::tip[Complete fetched sources in version 2.4.1]
+:::tip[Complete fetched sources in version 2.5.0]
 Fetched sources now load the complete YAML configuration.
 Earlier versions loaded only `devenv.nix` from a fetched source.
 :::

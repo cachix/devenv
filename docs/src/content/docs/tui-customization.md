@@ -101,7 +101,7 @@ tui:
 
 ## Emoji and glyphs
 
-`tui.emoji` selects between emoji and non-emoji Unicode glyphs for display indicators. It defaults to `true`, which keeps the existing output. Added in devenv 2.4.1.
+`tui.emoji` selects between emoji and non-emoji Unicode glyphs for display indicators. It defaults to `true`, which keeps the existing output. Added in devenv 2.5.0.
 
 ```yaml
 version: 1
