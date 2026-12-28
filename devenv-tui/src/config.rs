@@ -133,6 +133,10 @@ pub struct ShellPreferences {
     /// Show the `(devenv)` prefix in interactive shell prompts.
     /// A project's `prompt_prefix` setting in `devenv.yaml` takes precedence.
     pub prompt_prefix: bool,
+    /// Keep the command history of interactive shells in each project's
+    /// `.devenv` directory instead of your global history.
+    /// A project's `project_history` setting in `devenv.yaml` takes precedence.
+    pub project_history: bool,
     #[schemars(schema_with = "shell_keybindings_schema")]
     pub keybindings: BTreeMap<String, Vec<String>>,
 }
@@ -141,6 +145,7 @@ impl Default for ShellPreferences {
     fn default() -> Self {
         Self {
             prompt_prefix: true,
+            project_history: false,
             keybindings: BTreeMap::new(),
         }
     }
@@ -1820,6 +1825,20 @@ mod tests {
     }
 
     #[test]
+    fn shell_project_history_defaults_to_false_and_can_be_enabled() {
+        for yaml in ["version: 1\n", "version: 1\nshell: {}\n"] {
+            let default = UserConfig::from_yaml("config.yaml", yaml.into()).unwrap();
+            assert!(!default.shell.project_history);
+        }
+        let enabled = UserConfig::from_yaml(
+            "config.yaml",
+            "version: 1\nshell:\n  project_history: true\n".into(),
+        )
+        .unwrap();
+        assert!(enabled.shell.project_history);
+    }
+
+    #[test]
     fn tui_emoji_defaults_to_true() {
         assert!(TuiPreferences::default().emoji);
         assert!(UserConfig::default().tui.emoji);
@@ -1899,7 +1918,9 @@ mod tests {
             "# yaml-language-server: $schema=https://devenv.sh/devenv.user.schema.json\n\n"
         ));
         assert!(!serialized.contains("\"$schema\""));
-        assert!(serialized.contains("\nshell:\n  prompt_prefix: true\n  keybindings: {}\n"));
+        assert!(serialized.contains(
+            "\nshell:\n  prompt_prefix: true\n  project_history: false\n  keybindings: {}\n"
+        ));
         let parsed = UserConfig::from_yaml("config.yaml", serialized).unwrap();
         assert_eq!(parsed.version, USER_CONFIG_VERSION);
         assert_eq!(parsed.tui.viewport, ViewportPlacement::Inline);

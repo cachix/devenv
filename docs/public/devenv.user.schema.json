@@ -85,6 +85,7 @@
       "$ref": "#/$defs/ShellPreferences",
       "default": {
         "prompt_prefix": true,
+        "project_history": false,
         "keybindings": {}
       }
     }
@@ -892,6 +893,11 @@
           "description": "Show the `(devenv)` prefix in interactive shell prompts.\nA project's `prompt_prefix` setting in `devenv.yaml` takes precedence.",
           "type": "boolean",
           "default": true
+        },
+        "project_history": {
+          "description": "Keep the command history of interactive shells in each project's\n`.devenv` directory instead of your global history.\nA project's `project_history` setting in `devenv.yaml` takes precedence.",
+          "type": "boolean",
+          "default": false
         },
         "keybindings": {
           "type": "object",

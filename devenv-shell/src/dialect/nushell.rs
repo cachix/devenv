@@ -296,6 +296,30 @@ $env.config.hooks.pre_prompt = ($env.config.hooks.pre_prompt? | default [] | app
             )
         };
 
+        // `history.path` exists since Nushell 0.112 and is read once the
+        // config has loaded. Pointing it at a directory makes Nushell pick the
+        // file name for the configured format (history.txt or
+        // history.sqlite3). Older versions have no such setting, so leave
+        // their history alone instead of failing on an unknown option.
+        let project_history = if ctx.project_history {
+            let dir = super::project_history_file(ctx.init_dir, self.name());
+            std::fs::create_dir_all(&dir)?;
+            let dir = dir
+                .to_string_lossy()
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"");
+            format!(
+                r#"
+# Keep this project's command history in its own file.
+if "path" in ($env.config.history | columns) {{
+    $env.config.history.path = "{dir}"
+}}
+"#
+            )
+        } else {
+            String::new()
+        };
+
         let config_nu_content = format!(
             r#"# devenv nushell config init
 
@@ -334,7 +358,7 @@ if $__devenv_enable_exit_on_cd_out {{
 # Restore devenv PATH after user config may have modified it.
 # _DEVENV_PATH is a colon-separated string from bash; split into a list.
 $env.PATH = ($env._DEVENV_PATH | split row ":")
-
+{project_history}
 # Prepend (devenv) to the prompt.
 # Save the original prompt command before overriding, then wrap it.
 if {prompt_prefix} {{
@@ -347,6 +371,7 @@ if {prompt_prefix} {{
 "#,
             user_config_source = user_config_source,
             prompt_prefix = ctx.prompt_prefix,
+            project_history = project_history,
             reload_code = reload_code,
         );
 

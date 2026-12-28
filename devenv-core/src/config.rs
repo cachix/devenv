@@ -418,6 +418,16 @@ pub struct Config {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     #[setting(merge = schematic::merge::replace)]
     pub prompt_prefix: Option<bool>,
+    /// Keep the command history of interactive `devenv shell` sessions in
+    /// the project's `.devenv` directory instead of the user's global
+    /// history. Overrides the global user configuration.
+    ///
+    /// Default: `false`.
+    ///
+    /// Added in 2.4.1.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    #[setting(merge = schematic::merge::replace)]
+    pub project_history: Option<bool>,
     /// Error if a port is already in use instead of auto-allocating the next available port.
     /// Can be overridden by `--strict-ports` or `--no-strict-ports` CLI flags.
     ///
@@ -2037,6 +2047,33 @@ mod tests {
                 .is_err()
         );
         assert_eq!(fs::read_to_string(path).unwrap(), yaml);
+    }
+
+    #[test]
+    fn project_history_can_be_overridden_locally() {
+        let directory = tempfile::tempdir().unwrap();
+        assert_eq!(
+            Config::load_from(directory.path()).unwrap().project_history,
+            None
+        );
+        std::fs::write(
+            directory.path().join("devenv.yaml"),
+            "project_history: true\n",
+        )
+        .unwrap();
+        assert_eq!(
+            Config::load_from(directory.path()).unwrap().project_history,
+            Some(true)
+        );
+        std::fs::write(
+            directory.path().join("devenv.local.yaml"),
+            "project_history: false\n",
+        )
+        .unwrap();
+        assert_eq!(
+            Config::load_from(directory.path()).unwrap().project_history,
+            Some(false)
+        );
     }
 
     #[test]

@@ -83,6 +83,31 @@ to re-enable the prefix. The default is `true`.
 This setting is useful when managing your prompt with tools such as Starship and takes effect
 when you start a new shell.
 
+## Shell history
+
+By default, commands typed in `devenv shell` go to your global shell history.
+To keep a separate history for a project, add this to its `devenv.yaml` or `devenv.local.yaml`:
+
+```yaml
+project_history: true
+```
+
+To enable it for every project, set `shell.project_history: true` in your [user configuration](/tui-customization/):
+
+```yaml
+version: 1
+shell:
+  project_history: true
+```
+
+The project setting takes precedence over the global setting. The default is `false`.
+Bash, Zsh and Nushell store the history in the project's `.devenv` directory
+(`bash_history`, `zsh_history`, or the `nu_history` directory), so it is not committed when
+`.devenv*` is in your `.gitignore`, as `devenv init` sets up. Nushell needs version 0.112 or later.
+Fish can only name a history session, so it keeps a per-project session named `devenv_<hash>`
+in its own data directory. Your shell's other history settings, such as the history size, still apply.
+The setting takes effect when you start a new shell.
+
 ## Environment Summary
 
 If you'd like to print the summary of the current environment:
