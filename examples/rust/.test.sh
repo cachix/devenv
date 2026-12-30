@@ -17,6 +17,10 @@ echo "Testing crate2nix import..."
 # The myapp package should be available as a derivation
 devenv build outputs.myapp
 
+# A crate in a Cargo workspace should be available as a derivation
+workspace_app=$(devenv build outputs.workspaceApp | jq -er '."outputs.workspaceApp"')
+test "$("$workspace_app/bin/workspace-app")" = "Hello, from a Cargo workspace!"
+
 # Verify the package can be built
 if command -v app &> /dev/null; then
     echo "crate2nix imported package 'app' is available in PATH"
