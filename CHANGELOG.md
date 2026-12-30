@@ -46,6 +46,7 @@
 - Fixed nested input overrides in `devenv.yaml` being silently ignored below the first level ([#3378](https://github.com/cachix/devenv/issues/3378)).
 - Fixed terminal replies arriving out of order in `devenv shell`, which could break color detection in commands such as `gh`.
 - On macOS, `devenv shell` rescans watched files after FSEvents drops notifications without restarting the event stream ([#3403](https://github.com/cachix/devenv/issues/3403)).
+- Fixed `$SHELL` being set to `/bin/bash` inside fish, zsh, and nushell devenv shells on systems whose `/etc/bashrc` resets it, such as Fedora. `$SHELL` now points to the shell you are actually in.
 - Fixed a two-second TUI startup delay on terminals that do not answer keyboard capability queries, including during direnv shell activation. Interactive progress remains available for `direnv-export` and `print-dev-env` ([#3169](https://github.com/cachix/devenv/issues/3169)).
 - Fixed competing `devenv up` commands starting duplicate native managers or losing proxy routes during startup. You can cancel a second command while it waits for the first to start.
 - Fixed concurrent status checks losing track of a process manager as it starts.
