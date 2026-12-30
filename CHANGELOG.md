@@ -26,6 +26,7 @@
 
 ### Bug Fixes
 
+- Fixed the localhost proxy and process Linux capabilities failing on systems that have `doas` but no `sudo`. devenv now falls back to `doas`, and says so when neither is installed ([#3458](https://github.com/cachix/devenv/issues/3458)).
 - Fixed repeated slow shell starts caused by a corrupt evaluation cache. devenv now rebuilds the cache and warns you which file it replaced ([#3468](https://github.com/cachix/devenv/issues/3468)).
 - Restored pure evaluation by default and with `--no-impure`. Projects that need `builtins.getEnv`, `builtins.currentSystem` or `builtins.currentTime` can set `impure: true` in `devenv.yaml` ([#3457](https://github.com/cachix/devenv/issues/3457)).
 - Fixed `devenv shell -- <command>` creating a new `.devenv/shell-<hash>.sh` file on every run when the environment has not changed ([#3470](https://github.com/cachix/devenv/issues/3470)).
