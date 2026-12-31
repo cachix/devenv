@@ -2,6 +2,10 @@
 
 ## 2.5.1 (unreleased)
 
+### Improvements
+
+- `devenv up` now says when a process runs on a different port than the declared one, and `devenv processes list` shows the declared port next to it ([#2684](https://github.com/cachix/devenv/issues/2684)).
+
 ## 2.5.0 (2026-12-28)
 
 ### Improvements

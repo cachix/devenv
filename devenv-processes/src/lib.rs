@@ -72,7 +72,7 @@ pub use force_exit_registry::{kill_process_scopes, track_process_scope, tracked_
 pub use manager::{
     ApiRequest, ApiResponse, AttachEvent, AttachStream, DependencyInfo, JobHandle, LogStream,
     ManagerResidence, NativeManagerClient, OnIdle, PortInfo, ProcessInfo, ProcessPhase,
-    ProcessResources, ProcessRunner, ProcessState, StartOutcome,
+    ProcessResources, ProcessRunner, ProcessState, StartOutcome, moved_ports,
 };
 pub use manager_capabilities::{
     DeclarationSource, ManagerAdapter, ManagerCapabilities, ManagerClient, ManagerDescriptor,

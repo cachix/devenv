@@ -5,7 +5,7 @@ use miette::{IntoDiagnostic, Result, WrapErr, bail};
 use nix::sys::signal::{self, Signal as NixSignal};
 use nix::unistd::Pid;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -102,6 +102,9 @@ pub struct ProcessInfo {
     /// Configured ports.
     #[serde(default)]
     pub ports: Vec<PortBinding>,
+    /// Declared port by name, for ports that were allocated a different one.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub moved_ports: BTreeMap<String, u16>,
 }
 
 /// Response sent by the native manager API socket.
@@ -604,6 +607,19 @@ pub fn port_bindings(config: &ProcessConfig) -> Vec<PortBinding> {
     ports
 }
 
+/// Declared port by name, for bindings that were allocated a different one.
+pub fn moved_ports(config: &ProcessConfig) -> BTreeMap<String, u16> {
+    port_bindings(config)
+        .into_iter()
+        // A listen socket can hide the allocated port of the same name.
+        .filter(|binding| config.ports.get(&binding.name) == Some(&binding.port))
+        .filter_map(|binding| {
+            let declared = *config.base_ports.get(&binding.name)?;
+            (declared != binding.port).then_some((binding.name, declared))
+        })
+        .collect()
+}
+
 /// The configured readiness probe, if any.
 fn ready_probe(config: &ProcessConfig) -> Option<ReadyProbe> {
     let ready = config.ready.as_ref()?;
@@ -1087,6 +1103,7 @@ impl ProcessRunner {
             phase,
             restart_count,
             ports: port_bindings(entry.config()),
+            moved_ports: moved_ports(entry.config()),
         }
     }
 
@@ -3298,6 +3315,36 @@ mod tests {
             .map(ToString::to_string)
             .collect();
         assert_eq!(ports, ["db:5432", "web:8080"]);
+    }
+
+    #[test]
+    fn moved_ports_compares_displayed_ports_with_declared_ones() {
+        let ports = |entries: &[(&str, u16)]| -> HashMap<String, u16> {
+            entries
+                .iter()
+                .map(|(name, port)| (name.to_string(), *port))
+                .collect()
+        };
+        let mut config = ProcessConfig {
+            ports: ports(&[("http", 8081), ("admin", 9000), ("unknown", 7000)]),
+            base_ports: ports(&[("http", 8080), ("admin", 9000)]),
+            ..test_config("ports-proc")
+        };
+        assert_eq!(
+            moved_ports(&config),
+            BTreeMap::from([("http".to_string(), 8080)])
+        );
+
+        // The process listens on the socket's address, not on the allocated port.
+        config.listen = vec![ListenSpec {
+            name: "http".to_string(),
+            kind: ListenKind::Tcp,
+            address: Some("127.0.0.1:8080".to_string()),
+            path: None,
+            backlog: None,
+            mode: None,
+        }];
+        assert!(moved_ports(&config).is_empty());
     }
 
     #[test]

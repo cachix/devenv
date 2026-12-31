@@ -552,6 +552,17 @@ This is particularly useful for:
 - **CI environments**: Tests can run in parallel without port conflicts
 - **Shared development machines**: Multiple developers can run the same project simultaneously
 
+<VersionCompatibility version="2.5.1" />
+
+When a process gets a different port, `devenv up` says so and `devenv processes list` shows both ports:
+
+```shell-session
+$ devenv processes list
+server                         ready restarts: 0 ports: admin:9000, http:8081 (declared 8080)
+```
+
+The process keeps the new port on later runs, even after the declared port is free again. To go back to the declared port, stop the processes and run `devenv up --refresh-eval-cache`.
+
 ### Strict port mode
 
 If you want devenv to fail when a port is already in use instead of automatically finding the next available port, you can set the default in `devenv.yaml`:
