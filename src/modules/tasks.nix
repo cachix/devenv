@@ -285,6 +285,15 @@ let
                   '';
                 };
 
+                base_ports = lib.mkOption {
+                  type = types.attrsOf types.port;
+                  default = { };
+                  description = ''
+                    Declared ports for this process (name -> port number), before allocation.
+                    Populated automatically from process port allocation.
+                  '';
+                };
+
                 proxy = lib.mkOption {
                   type = types.submodule {
                     options.hostname = lib.mkOption {

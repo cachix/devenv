@@ -349,6 +349,21 @@ fi
 
 repo2_pid_file=$(manager_pid_file repo2)
 wait_until 15 test -s "$repo2_pid_file" || { cat repo2/up.log; exit 1; }
+
+# Only the repo that had to move reports both ports.
+moved="uses port $repo2_process_port for 'http' instead of the declared $base_port"
+grep -F "Process 'web' $moved" repo2/up.log || { cat repo2/up.log; exit 1; }
+if grep -F "instead of the declared" repo1/up.log; then
+  exit 1
+fi
+(cd repo2 && devenv processes list) > repo2/list.log
+grep -F "http:$repo2_process_port (declared $base_port)" repo2/list.log || { cat repo2/list.log; exit 1; }
+(cd repo1 && devenv processes list) > repo1/list.log
+grep -F "http:$base_port" repo1/list.log || { cat repo1/list.log; exit 1; }
+if grep -F "(declared" repo1/list.log; then
+  exit 1
+fi
+
 # Reuse the running manager's assignment and leave its server running.
 (
   cd repo2

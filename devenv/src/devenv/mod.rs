@@ -2887,6 +2887,17 @@ impl Devenv {
         result
     }
 
+    /// Say which launched processes run on a port other than the declared one.
+    async fn report_moved_ports(task_configs: &[tasks::TaskConfig], parent: &Activity) {
+        async {
+            for line in moved_port_lines(task_configs) {
+                message(ActivityLevel::Info, line);
+            }
+        }
+        .in_activity(parent)
+        .await;
+    }
+
     /// Start processes after shell environment and tasks are already configured.
     async fn start_processes(
         &self,
@@ -3059,6 +3070,8 @@ impl Devenv {
             if manager_running {
                 // Attaching hands launch decisions to the existing manager.
                 drop(self.port_allocator.take_reservations());
+            } else {
+                Self::report_moved_ports(&config.tasks, &phase4).await;
             }
             if options.daemon {
                 // Spawn a separate daemon process via re-exec to avoid
@@ -3261,6 +3274,13 @@ impl Devenv {
         } else {
             ProcessStartOwnership::Detached
         };
+        // A manager that is already running keeps its own ports.
+        if !matches!(*ownership, ProcessStartOwnership::Existing)
+            && let Some(mut task_configs) = preloaded_tasks
+            && Self::resolve_launch_processes(&mut task_configs, &processes).is_ok()
+        {
+            Self::report_moved_ports(&task_configs, &phase4).await;
+        }
         let launcher_script = async {
             let gc_root = self.devenv_dot_gc.join("procfilescript");
             let paths = self
@@ -4030,6 +4050,26 @@ impl Devenv {
     }
 }
 
+/// One line per enabled process port that differs from its declared port.
+fn moved_port_lines(task_configs: &[tasks::TaskConfig]) -> Vec<String> {
+    let mut lines = Vec::new();
+    for task in task_configs {
+        let Some(name) = task.name.strip_prefix(devenv_tasks::PROCESS_TASK_PREFIX) else {
+            continue;
+        };
+        let Some(process) = task.process.as_ref().filter(|p| p.start.enable) else {
+            continue;
+        };
+        for (port, declared) in processes::moved_ports(process) {
+            lines.push(format!(
+                "Process '{name}' uses port {} for '{port}' instead of the declared {declared}",
+                process.ports[&port]
+            ));
+        }
+    }
+    lines
+}
+
 fn format_process_list(processes: &[processes::ProcessInfo]) -> String {
     if processes.is_empty() {
         return "No processes found.\n".to_string();
@@ -4042,7 +4082,14 @@ fn format_process_list(processes: &[processes::ProcessInfo]) -> String {
             process.name, process.phase, process.restart_count
         ));
         if !process.ports.is_empty() {
-            let ports: Vec<String> = process.ports.iter().map(ToString::to_string).collect();
+            let ports: Vec<String> = process
+                .ports
+                .iter()
+                .map(|binding| match process.moved_ports.get(&binding.name) {
+                    Some(declared) => format!("{binding} (declared {declared})"),
+                    None => binding.to_string(),
+                })
+                .collect();
             output.push_str(&format!(" ports: {}", ports.join(", ")));
         }
         output.push('\n');
@@ -4767,9 +4814,61 @@ mod tests {
                     port: 9090,
                 },
             ],
+            moved_ports: BTreeMap::new(),
         }]);
 
         assert!(output.contains("restarts: 1 ports: http:8080, metrics:9090\n"));
+    }
+
+    #[test]
+    fn process_list_marks_ports_that_moved() {
+        let output = format_process_list(&[processes::ProcessInfo {
+            name: "web".to_string(),
+            phase: processes::ProcessPhase::Ready,
+            restart_count: 0,
+            ports: vec![
+                devenv_activity::PortBinding {
+                    name: "http".to_string(),
+                    port: 8081,
+                },
+                devenv_activity::PortBinding {
+                    name: "metrics".to_string(),
+                    port: 9090,
+                },
+            ],
+            moved_ports: BTreeMap::from([("http".to_string(), 8080)]),
+        }]);
+
+        assert!(output.contains(" ports: http:8081 (declared 8080), metrics:9090\n"));
+    }
+
+    #[test]
+    fn moved_port_lines_cover_enabled_processes_only() {
+        let with_port = |name: &str, enable: bool, declared: u16, allocated: u16| {
+            let mut task = process_task(name, enable);
+            let process = task.process.as_mut().unwrap();
+            process.ports.insert("http".to_string(), allocated);
+            process.base_ports.insert("http".to_string(), declared);
+            task
+        };
+        let mut older_modules = process_task("older-modules", true);
+        older_modules
+            .process
+            .as_mut()
+            .unwrap()
+            .ports
+            .insert("http".to_string(), 7001);
+        let configs = [
+            with_port("web", true, 8080, 8081),
+            with_port("api", true, 9000, 9000),
+            with_port("off", false, 5432, 5433),
+            older_modules,
+        ];
+
+        assert_eq!(
+            moved_port_lines(&configs),
+            ["Process 'web' uses port 8081 for 'http' instead of the declared 8080"]
+        );
     }
 
     #[test]
@@ -4779,6 +4878,7 @@ mod tests {
             phase: processes::ProcessPhase::Starting,
             restart_count: 0,
             ports: Vec::new(),
+            moved_ports: BTreeMap::new(),
         }]);
 
         assert!(!output.contains("ports:"));

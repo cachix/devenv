@@ -309,6 +309,10 @@ pub struct ProcessConfig {
     /// Allocated ports for display (e.g., {"http": 8080, "admin": 9000})
     #[serde(default)]
     pub ports: HashMap<String, u16>,
+    /// The port each entry in `ports` was declared with, before allocation.
+    /// Empty when the Nix modules predate this field.
+    #[serde(default)]
+    pub base_ports: HashMap<String, u16>,
     /// Shared HTTP proxy configuration.
     #[serde(default)]
     pub proxy: ProcessProxyConfig,
@@ -359,6 +363,7 @@ impl Default for ProcessConfig {
             env: HashMap::new(),
             listen: Vec::new(),
             ports: HashMap::new(),
+            base_ports: HashMap::new(),
             proxy: ProcessProxyConfig::default(),
             ready: None,
             restart: RestartConfig::default(),

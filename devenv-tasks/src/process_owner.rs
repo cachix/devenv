@@ -731,6 +731,7 @@ mod tests {
                                             phase: settled,
                                             restart_count: 0,
                                             ports: Vec::new(),
+                                            moved_ports: Default::default(),
                                         },
                                     };
                                     attach

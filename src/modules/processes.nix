@@ -647,6 +647,7 @@ in
                 restart = process.restart;
                 listen = process.listen;
                 ports = lib.mapAttrs (_: portCfg: portCfg.value) process.ports;
+                base_ports = lib.mapAttrs (_: portCfg: portCfg.allocate) process.ports;
                 proxy = process.proxy // {
                   port_hostnames = lib.mapAttrs
                     (_: portCfg: portCfg.proxy.hostname)
