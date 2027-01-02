@@ -33,7 +33,9 @@ use crate::process_scope::{
 };
 
 const GUARDIAN_ARG: &str = "--devenv-session-guardian";
+const SCOPE_WATCH_ARG: &str = "--devenv-watch-process-scope";
 const GUARDIAN_READY_TIMEOUT: Duration = Duration::from_secs(5);
+const SCOPE_WATCH_INTERVAL: Duration = Duration::from_secs(1);
 /// Extra time for a guardian to finish after the service grace period.
 const GUARDIAN_EXIT_MARGIN: Duration = Duration::from_secs(5);
 
@@ -233,7 +235,7 @@ impl ProcessScopeRegistrationWrapper {
                     )));
                 }
             };
-            if !guardian_became_ready(ready, GUARDIAN_READY_TIMEOUT) {
+            if !helper_became_ready(ready, GUARDIAN_READY_TIMEOUT) {
                 guardian.abort();
                 let _ = scope.signal(libc::SIGKILL);
                 return Err(std::io::Error::other("scope guardian did not become ready"));
@@ -286,7 +288,7 @@ impl CommandWrapper for ProcessScopeRegistrationWrapper {
                     )));
                 }
             };
-            if !guardian_became_ready(ready, GUARDIAN_READY_TIMEOUT) {
+            if !helper_became_ready(ready, GUARDIAN_READY_TIMEOUT) {
                 guardian.abort();
                 kill_unprotected_scope(child, &scope);
                 return Err(std::io::Error::other(format!(
@@ -483,13 +485,49 @@ fn kill_unprotected_scope(child: &mut tokio::process::Child, scope: &ProcessScop
     }
 }
 
-/// Run guardian mode if this process was started as a scope guardian.
-///
-/// Call this before argument parsing. A guardian invocation returns an exit
-/// code; a normal invocation enables guardians and returns `None`.
+/// Start a process outside the watched scope that exits when the scope is empty.
+#[cfg(unix)]
+pub fn spawn_scope_watcher(scope: &ProcessScope) -> Result<tokio::process::Child> {
+    use std::process::Stdio;
+
+    let (ready, notify) = std::io::pipe().into_diagnostic()?;
+    let mut command = tokio::process::Command::new(std::env::current_exe().into_diagnostic()?);
+    command
+        .arg(SCOPE_WATCH_ARG)
+        .arg(serde_json::to_string(scope).into_diagnostic()?)
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(notify))
+        .stderr(Stdio::null());
+    let mut child = command.spawn().into_diagnostic()?;
+    drop(command);
+
+    if !helper_became_ready(ready, GUARDIAN_READY_TIMEOUT) {
+        let _ = child.start_kill();
+        bail!("process scope watcher did not become ready");
+    }
+    Ok(child)
+}
+
+/// Run either process-scope helper before normal argument parsing.
+/// A normal invocation enables guardians and returns `None`.
 pub fn maybe_run_process_guardian() -> Option<i32> {
     let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() != Some(std::ffi::OsStr::new(GUARDIAN_ARG)) {
+    let mode = args.next();
+    if mode.as_deref() == Some(std::ffi::OsStr::new(SCOPE_WATCH_ARG)) {
+        let result = args
+            .next()
+            .ok_or_else(|| miette::miette!("missing process scope"))
+            .and_then(|scope| watch_process_scope(&scope.to_string_lossy()));
+        return Some(match result {
+            Ok(()) => 0,
+            Err(error) => {
+                eprintln!("devenv process scope watcher: {error:?}");
+                1
+            }
+        });
+    }
+    if mode.as_deref() != Some(std::ffi::OsStr::new(GUARDIAN_ARG)) {
         GUARDIANS_ENABLED.store(true, Ordering::Relaxed);
         return None;
     }
@@ -507,6 +545,21 @@ pub fn maybe_run_process_guardian() -> Option<i32> {
             Some(1)
         }
     }
+}
+
+fn watch_process_scope(scope_json: &str) -> Result<()> {
+    use std::io::Write;
+
+    let scope: ProcessScope = serde_json::from_str(scope_json).into_diagnostic()?;
+    let mut stdout = std::io::stdout().lock();
+    stdout.write_all(b"1").into_diagnostic()?;
+    stdout.flush().into_diagnostic()?;
+    drop(stdout);
+
+    while scope.is_alive() {
+        std::thread::sleep(SCOPE_WATCH_INTERVAL);
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -581,13 +634,14 @@ fn wait_for_cleanup_request(signal_read: &std::io::PipeReader) {
     }
 }
 
-/// Wait for the guardian to report that its record is on disk.
+/// Wait for a process-scope helper to acknowledge startup.
 #[cfg(unix)]
-fn guardian_became_ready(mut ready: std::process::ChildStdout, timeout: Duration) -> bool {
-    use std::io::Read;
-
+fn helper_became_ready(
+    mut ready: impl std::io::Read + std::os::fd::AsFd,
+    timeout: Duration,
+) -> bool {
     let mut byte = [0_u8; 1];
-    wait_readable(&ready, timeout) && matches!(ready.read(&mut byte), Ok(1))
+    wait_readable(&ready, timeout) && ready.read_exact(&mut byte).is_ok() && byte == *b"1"
 }
 
 /// Wait until `fd` is readable, at most `timeout`.

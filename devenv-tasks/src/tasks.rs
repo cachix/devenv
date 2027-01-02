@@ -8,8 +8,11 @@ use crate::types::{
     TaskCompleted, TaskFailure, TaskStatus, TaskType, TasksStatus, VerbosityLevel,
 };
 use devenv_activity::{Activity, ActivityInstrument, TaskInfo, emit_task_hierarchy, next_id};
+use devenv_core::ports::PortReservations;
+use devenv_processes::supervisor_state::FailureState;
 use devenv_processes::{
-    ExitStatus, ProcessConfig, ProcessPhase, ProcessRunner, StartOutcome, SupervisionMode,
+    ExitStatus, JobStatus, ProcessConfig, ProcessPhase, ProcessRunner, StartOutcome,
+    SupervisionMode,
 };
 use petgraph::algo::{has_path_connecting, toposort};
 use petgraph::graph::{DiGraph, NodeIndex};
@@ -153,6 +156,7 @@ impl TasksBuilder {
             cache,
             shutdown: self.shutdown,
             process_runner,
+            port_reservations: Mutex::default(),
             env: self.config.env,
             bash: self.config.bash,
             refresh_task_cache: self.refresh_task_cache,
@@ -188,6 +192,21 @@ impl std::fmt::Debug for Tasks {
     }
 }
 
+/// Keep the final supervisor snapshots observable after the manager stops
+/// the jobs and removes their live handles.
+#[derive(Default)]
+pub struct TestProcesses {
+    statuses: Vec<(FailureState, tokio::sync::watch::Receiver<JobStatus>)>,
+}
+
+impl TestProcesses {
+    pub fn has_failures(&self) -> bool {
+        self.statuses
+            .iter()
+            .any(|(before, rx)| rx.borrow().failure.failed_since(*before))
+    }
+}
+
 pub struct Tasks {
     pub(crate) roots: Vec<NodeIndex>,
     // Stored for reporting
@@ -205,6 +224,7 @@ pub struct Tasks {
     pub(crate) shutdown: Arc<tokio_shutdown::Shutdown>,
     /// Low-level runner for long-lived process tasks.
     pub(crate) process_runner: Arc<ProcessRunner>,
+    port_reservations: Mutex<PortReservations>,
     /// Environment variables to pass to processes
     pub(crate) env: HashMap<String, String>,
     /// Path to the bash binary to use for probe commands
@@ -301,6 +321,38 @@ impl Tasks {
     /// Wakes on task completions and process-map transitions.
     pub fn notified(&self) -> tokio::sync::futures::Notified<'_> {
         self.notify_finished.notified()
+    }
+
+    /// Observe failures from the end of the test script through shutdown.
+    pub async fn test_processes(&self) -> TestProcesses {
+        // Only a failed worker without a readiness signal needs a stability
+        // check. Share one bounded wait across all recent retries.
+        const STABLE_FOR: std::time::Duration = std::time::Duration::from_secs(1);
+        let mut statuses = Vec::new();
+        let mut deadline = Instant::now();
+        let scheduled: HashSet<_> = self.tasks_order.iter().copied().collect();
+        for index in &self.tasks_order {
+            let task = self.graph[*index].read().await;
+            if task.task.r#type != TaskType::Process || self.is_soft_failure(index, &scheduled) {
+                continue;
+            }
+            let name = crate::types::process_name(&task.task.name);
+            if let Some(rx) = self.process_runner.subscribe_status(name).await {
+                let before = rx.borrow().failure;
+                statuses.push((before, rx));
+                match before {
+                    FailureState::Unresolved => return TestProcesses { statuses },
+                    FailureState::UnprobedRetry(start) => {
+                        deadline = deadline.max(Instant::from_std(start) + STABLE_FOR);
+                    }
+                    FailureState::None => {}
+                }
+            }
+        }
+        if deadline > Instant::now() {
+            tokio::time::sleep_until(deadline).await;
+        }
+        TestProcesses { statuses }
     }
 
     /// Get the current task completion status
@@ -1099,6 +1151,48 @@ impl Tasks {
             .collect()
     }
 
+    /// Transfer the startup sockets before sharing this runner with the manager.
+    pub fn set_port_reservations(&mut self, ports: PortReservations) {
+        *self.port_reservations.get_mut() = ports;
+    }
+
+    /// Supply the shell environment after scheduling has resolved process ports.
+    pub fn set_environment(&mut self, env: HashMap<String, String>) {
+        self.env = env;
+    }
+
+    fn required_by_scheduled_task(&self, index: NodeIndex, scheduled: &HashSet<NodeIndex>) -> bool {
+        !self.roots.contains(&index)
+            && self
+                .graph
+                .edges(index)
+                .any(|edge| scheduled.contains(&edge.target()))
+    }
+
+    /// Ports this transient task runner will need to bind, in stable order.
+    pub async fn scheduled_process_ports(&self) -> Vec<(String, String, u16)> {
+        if self.process_owner.is_some() {
+            return Vec::new();
+        }
+        let scheduled: HashSet<_> = self.tasks_order.iter().copied().collect();
+        let mut ports = Vec::new();
+        for &index in &self.tasks_order {
+            let state = self.graph[index].read().await;
+            if state.task.r#type == TaskType::Process
+                && state.task.command.is_some()
+                && let Some(process) = &state.task.process
+                && (process.start.enable || self.required_by_scheduled_task(index, &scheduled))
+            {
+                let name = crate::types::process_name(&state.task.name);
+                for (port, &value) in &process.ports {
+                    ports.push((name.to_owned(), port.clone(), value));
+                }
+            }
+        }
+        ports.sort_unstable();
+        ports
+    }
+
     /// Find cold-start dependencies that cannot progress without manually
     /// starting a process disabled by `start.enable = false`. A noninteractive
     /// caller such as `devenv test` cannot perform that action.
@@ -1650,6 +1744,7 @@ impl Tasks {
         } else {
             self.tasks_order.clone()
         };
+        let mut reservations = std::mem::take(&mut *self.port_reservations.lock().await);
         for index in process_indices {
             if self.shutdown.is_cancelled() {
                 break;
@@ -1673,16 +1768,21 @@ impl Tasks {
                         // After/All also schedule downstream processes. Only
                         // override those required by a scheduled dependent.
                         if !register_unscheduled_processes
-                            && !self.roots.contains(&index)
-                            && self
-                                .graph
-                                .edges(index)
-                                .any(|edge| scheduled.contains(&edge.target()))
+                            && self.required_by_scheduled_task(index, &scheduled)
                         {
                             config.start.enable = true;
                         }
+                        let ports = if config.start.enable {
+                            reservations.take_for(config.ports.values().copied())
+                        } else {
+                            PortReservations::default()
+                        };
                         self.process_runner
-                            .register_waiting(config.clone(), Some(orchestration_activity.id()))
+                            .register_waiting_with_ports(
+                                config.clone(),
+                                Some(orchestration_activity.id()),
+                                ports,
+                            )
                             .await;
                         process_configs.insert(index, config);
                     } else {
@@ -1716,6 +1816,9 @@ impl Tasks {
                 }
             }
         }
+
+        // Return any unused ports before running prerequisites.
+        drop(reservations);
 
         // Process registration creates the actual TUI activities. Use those
         // IDs as dependency parents rather than the unused process-task IDs.
@@ -5661,6 +5764,70 @@ mod schedule_tests {
         );
 
         tasks.process_runner().stop_all().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn scheduled_process_ports_follow_transitive_dependencies() {
+        let service = |name| TaskConfig {
+            process: Some(ProcessConfig {
+                ports: HashMap::from([("http".to_string(), 8080)]),
+                ..Default::default()
+            }),
+            ..process_task(name, vec![])
+        };
+        let (tasks, _tmp) = build_test_tasks_with_run_mode(
+            vec![
+                service("devenv:processes:web"),
+                service("devenv:processes:unused"),
+                oneshot_task("app:prepare", vec!["devenv:processes:web"]),
+                oneshot_task("app:check", vec!["app:prepare"]),
+            ],
+            vec!["app:check".to_string()],
+            RunMode::Before,
+            false,
+        )
+        .await;
+
+        assert_eq!(
+            tasks.scheduled_process_ports().await,
+            vec![("web".to_string(), "http".to_string(), 8080)]
+        );
+    }
+
+    #[tokio::test]
+    async fn disabled_process_only_needs_ports_when_required_by_a_task() {
+        let mut service = disabled_process_after("web", "app:prepare");
+        service
+            .process
+            .as_mut()
+            .unwrap()
+            .ports
+            .insert("http".into(), 8080);
+        let configs = vec![
+            oneshot_task("app:prepare", vec![]),
+            service,
+            oneshot_task("app:check", vec!["devenv:processes:web"]),
+        ];
+        let (tasks, _tmp) = build_test_tasks_with_run_mode(
+            configs.clone(),
+            vec!["devenv:processes:web".into()],
+            RunMode::Single,
+            false,
+        )
+        .await;
+        assert!(tasks.scheduled_process_ports().await.is_empty());
+
+        let (tasks, _tmp) = build_test_tasks_with_run_mode(
+            configs,
+            vec!["app:check".into()],
+            RunMode::Before,
+            false,
+        )
+        .await;
+        assert_eq!(
+            tasks.scheduled_process_ports().await,
+            vec![("web".into(), "http".into(), 8080)]
+        );
     }
 
     #[tokio::test]

@@ -587,6 +587,8 @@ rec {
         reservedNames = config.dotenv.reservedNames or [ ];
         disableHint = config.dotenv.disableHint or false;
       };
+      # Older modules do not report manager-specific detachment flags.
+      processManagerDetach = config.process.manager.detach or false;
       optionsJSON = options.optionsJSON;
       info = config.info;
       ci = config.ciDerivation;

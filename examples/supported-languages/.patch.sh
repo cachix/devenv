@@ -10,6 +10,9 @@ in
   languages.standardml.enable = lib.mkForce (!pkgs.stdenv.hostPlatform.isAarch64);
   # https://github.com/NixOS/nixpkgs/issues/297019
   languages.purescript.enable = lib.mkForce (!pkgs.stdenv.hostPlatform.isAarch64);
+  # Nixpkgs pairs this snapshot with ghc912. Selecting ghc9124 instead
+  # builds ghcide with plain GHC 9.12.4, which panics in lookupIdSubst.
+  languages.haskell.lsp.package = lib.mkIf (pkgs.ghc.version == "9.12.4.20261102") pkgs.haskell-language-server;
   android.enable = lib.mkForce (pkgs.stdenv.hostPlatform.isLinux && !pkgs.stdenv.hostPlatform.isAarch64);
   # Doesn't build on macOS or ARM.
   languages.odin.enable = lib.mkForce (!(pkgs.stdenv.hostPlatform.isDarwin || (pkgs.stdenv.hostPlatform.isLinux && pkgs.stdenv.hostPlatform.isAarch64)));

@@ -1918,7 +1918,7 @@ version = "3.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "faf9468729b8cbcea668e36183cb69d317348c2e08e994829fb56ebfdfbaac34"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -2701,7 +2701,7 @@ checksum = "d0e5e1a8a73b51f024c547eda5583456612c1387e1df3d8e1af029d571078aaf"
 
 [[package]]
 name = "devenv"
-version = "2.4.1"
+version = "2.5.0"
 dependencies = [
  "axum",
  "clap",
@@ -2767,7 +2767,7 @@ dependencies = [
 
 [[package]]
 name = "devenv-activity"
-version = "2.4.1"
+version = "2.5.0"
 dependencies = [
  "arc-swap",
  "devenv-activity-macros",
@@ -2785,7 +2785,7 @@ dependencies = [
 
 [[package]]
 name = "devenv-activity-macros"
-version = "2.4.1"
+version = "2.5.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2794,7 +2794,7 @@ dependencies = [
 
 [[package]]
 name = "devenv-cache-core"
-version = "2.4.1"
+version = "2.5.0"
 dependencies = [
  "blake3",
  "fd-lock",
@@ -2811,7 +2811,7 @@ dependencies = [
 
 [[package]]
 name = "devenv-core"
-version = "2.4.1"
+version = "2.5.0"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -2826,6 +2826,7 @@ dependencies = [
  "num_enum",
  "pathdiff",
  "regex",
+ "rustix 1.1.4",
  "schemars 1.2.1",
  "schematic",
  "semver",
@@ -2848,7 +2849,7 @@ dependencies = [
 
 [[package]]
 name = "devenv-eval-cache"
-version = "2.4.1"
+version = "2.5.0"
 dependencies = [
  "devenv-activity",
  "devenv-cache-core",
@@ -2869,7 +2870,7 @@ dependencies = [
 
 [[package]]
 name = "devenv-event-sources"
-version = "2.4.1"
+version = "2.5.0"
 dependencies = [
  "async-priority-channel",
  "devenv-activity",
@@ -2885,14 +2886,14 @@ dependencies = [
 
 [[package]]
 name = "devenv-mailbox"
-version = "2.4.1"
+version = "2.5.0"
 dependencies = [
  "portable-pty",
 ]
 
 [[package]]
 name = "devenv-nix-backend"
-version = "2.4.1"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2926,7 +2927,7 @@ dependencies = [
 
 [[package]]
 name = "devenv-nix-backend-macros"
-version = "2.4.1"
+version = "2.5.0"
 dependencies = [
  "quote",
  "syn 2.0.118",
@@ -2934,7 +2935,7 @@ dependencies = [
 
 [[package]]
 name = "devenv-processes"
-version = "2.4.1"
+version = "2.5.0"
 dependencies = [
  "async-trait",
  "caps",
@@ -2964,7 +2965,7 @@ dependencies = [
 
 [[package]]
 name = "devenv-proxy"
-version = "2.4.1"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -2985,7 +2986,7 @@ dependencies = [
 
 [[package]]
 name = "devenv-reload"
-version = "2.4.1"
+version = "2.5.0"
 dependencies = [
  "devenv-activity",
  "devenv-cache-core",
@@ -3002,7 +3003,7 @@ dependencies = [
 
 [[package]]
 name = "devenv-run-tests"
-version = "2.4.1"
+version = "2.5.0"
 dependencies = [
  "clap",
  "devenv",
@@ -3026,7 +3027,7 @@ dependencies = [
 
 [[package]]
 name = "devenv-shell"
-version = "2.4.1"
+version = "2.5.0"
 dependencies = [
  "base64 0.22.1",
  "crossterm",
@@ -3047,7 +3048,7 @@ dependencies = [
 
 [[package]]
 name = "devenv-tasks"
-version = "2.4.1"
+version = "2.5.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3079,7 +3080,7 @@ dependencies = [
 
 [[package]]
 name = "devenv-tui"
-version = "2.4.1"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3465,7 +3466,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -3534,7 +3535,7 @@ checksum = "0ce92ff622d6dadf7349484f42c93271a0d49b7cc4d466a936405bacbe10aa78"
 dependencies = [
  "cfg-if",
  "rustix 1.1.4",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -6169,7 +6170,7 @@ dependencies = [
 [[package]]
 name = "nix-bindings-bindgen-raw"
 version = "0.1.0"
-source = "git+https://github.com/cachix/nix-bindings-rust.git?branch=2.35#bae083c5ac2a71cf6564f17e1fee4ee17a5eb51f"
+source = "git+https://github.com/cachix/nix-bindings-rust.git?branch=2.35#701c85ffd571086f49270271aaf1ce35e40424ea"
 dependencies = [
  "bindgen 0.69.5",
  "pkg-config",
@@ -6178,7 +6179,7 @@ dependencies = [
 [[package]]
 name = "nix-bindings-expr"
 version = "0.1.0"
-source = "git+https://github.com/cachix/nix-bindings-rust.git?branch=2.35#bae083c5ac2a71cf6564f17e1fee4ee17a5eb51f"
+source = "git+https://github.com/cachix/nix-bindings-rust.git?branch=2.35#701c85ffd571086f49270271aaf1ce35e40424ea"
 dependencies = [
  "anyhow",
  "cstr",
@@ -6187,6 +6188,7 @@ dependencies = [
  "nix-bindings-bindgen-raw",
  "nix-bindings-store",
  "nix-bindings-util",
+ "pkg-config",
  "serde_json",
  "tempfile",
 ]
@@ -6194,7 +6196,7 @@ dependencies = [
 [[package]]
 name = "nix-bindings-fetchers"
 version = "0.1.0"
-source = "git+https://github.com/cachix/nix-bindings-rust.git?branch=2.35#bae083c5ac2a71cf6564f17e1fee4ee17a5eb51f"
+source = "git+https://github.com/cachix/nix-bindings-rust.git?branch=2.35#701c85ffd571086f49270271aaf1ce35e40424ea"
 dependencies = [
  "anyhow",
  "cstr",
@@ -6208,7 +6210,7 @@ dependencies = [
 [[package]]
 name = "nix-bindings-flake"
 version = "0.1.0"
-source = "git+https://github.com/cachix/nix-bindings-rust.git?branch=2.35#bae083c5ac2a71cf6564f17e1fee4ee17a5eb51f"
+source = "git+https://github.com/cachix/nix-bindings-rust.git?branch=2.35#701c85ffd571086f49270271aaf1ce35e40424ea"
 dependencies = [
  "anyhow",
  "cstr",
@@ -6225,7 +6227,7 @@ dependencies = [
 [[package]]
 name = "nix-bindings-store"
 version = "0.1.0"
-source = "git+https://github.com/cachix/nix-bindings-rust.git?branch=2.35#bae083c5ac2a71cf6564f17e1fee4ee17a5eb51f"
+source = "git+https://github.com/cachix/nix-bindings-rust.git?branch=2.35#701c85ffd571086f49270271aaf1ce35e40424ea"
 dependencies = [
  "anyhow",
  "lazy_static",
@@ -6237,7 +6239,7 @@ dependencies = [
 [[package]]
 name = "nix-bindings-util"
 version = "0.1.0"
-source = "git+https://github.com/cachix/nix-bindings-rust.git?branch=2.35#bae083c5ac2a71cf6564f17e1fee4ee17a5eb51f"
+source = "git+https://github.com/cachix/nix-bindings-rust.git?branch=2.35#701c85ffd571086f49270271aaf1ce35e40424ea"
 dependencies = [
  "anyhow",
  "ctor",
@@ -6247,7 +6249,7 @@ dependencies = [
 [[package]]
 name = "nix-cmd"
 version = "0.1.0"
-source = "git+https://github.com/cachix/nix-bindings-rust.git?branch=2.35#bae083c5ac2a71cf6564f17e1fee4ee17a5eb51f"
+source = "git+https://github.com/cachix/nix-bindings-rust.git?branch=2.35#701c85ffd571086f49270271aaf1ce35e40424ea"
 dependencies = [
  "anyhow",
  "nix-bindings-bindgen-raw",
@@ -6257,7 +6259,7 @@ dependencies = [
 
 [[package]]
 name = "nix-conf-parser"
-version = "2.4.1"
+version = "2.5.0"
 dependencies = [
  "indexmap 2.14.0",
  "miette",
@@ -7782,7 +7784,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -8343,7 +8345,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.4.15",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -8356,14 +8358,14 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
 name = "rustls"
-version = "0.23.41"
+version = "0.23.49"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6b92b125634d9b795e7beca796cc790df15a7fb38323bf3196fda83292d06b1f"
+checksum = "4f50569e424c72a5b49c9f321ca3ecde65f8eb362d4e4c97d651575eb6bec11f"
 dependencies = [
  "aws-lc-rs",
  "log",
@@ -8415,7 +8417,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -8426,9 +8428,9 @@ checksum = "f87165f0995f63a9fbeea62b64d10b4d9d8e78ec6d7d51fb2125fda7bb36788f"
 
 [[package]]
 name = "rustls-webpki"
-version = "0.103.13"
+version = "0.103.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "61c429a8649f110dddef65e2a5ad240f747e85f7758a6bccc7e5777bd33f756e"
+checksum = "e3a0760a887c14823fca5a1c970b01d47c328c696c0c64829d1df50e8f853fd5"
 dependencies = [
  "aws-lc-rs",
  "ring",
@@ -9824,10 +9826,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.4",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -10046,7 +10048,7 @@ dependencies = [
 
 [[package]]
 name = "tokio-shutdown"
-version = "2.4.1"
+version = "2.5.0"
 dependencies = [
  "futures",
  "nix 0.31.3",
@@ -11057,7 +11059,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -11489,7 +11491,7 @@ checksum = "66fee0b777b0f5ac1c69bb06d361268faafa61cd4682ae064a171c16c433e9e4"
 
 [[package]]
 name = "xtask"
-version = "2.4.1"
+version = "2.5.0"
 dependencies = [
  "clap",
  "clap_complete",

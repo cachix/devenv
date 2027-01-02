@@ -176,6 +176,9 @@ in
       ports.http.allocate = baseHttpPort;
       ports.keeper.allocate = baseKeeperPort;
       ports.raft.allocate = baseRaftPort;
+      # On macOS, DNS resolution in the watchdog's forked child can abort
+      # during Objective-C initialization. Let devenv supervise the server.
+      env.CLICKHOUSE_WATCHDOG_ENABLE = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin (lib.mkDefault "0");
       exec = "exec clickhouse-server --config-file=${config.env.DEVENV_STATE}/clickhouse/server/config.xml";
 
       ready =
