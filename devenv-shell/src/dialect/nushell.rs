@@ -74,6 +74,9 @@ unset _devenv_before_file
 # Save PATH before nushell init potentially modifies it
 export _DEVENV_PATH="$PATH"
 
+# Save `interactiveShell.nu` for our config.nu to source
+{save_interactive_hook}
+
 # Re-enable history before exec
 set -o history
 
@@ -91,6 +94,8 @@ exit 1
 "#,
             env_diff_helpers = ctx.env_diff_helpers,
             env_script_path = ctx.env_script_path.to_string_lossy(),
+            save_interactive_hook =
+                super::save_interactive_hook("nu", &nu_dir.join("interactive.nu")),
             target_shell = target_shell,
             nu_config = nu_config.to_string_lossy(),
             nu_env = nu_env.to_string_lossy(),
@@ -180,6 +185,13 @@ exit 1
             Some(path) => format!("source \"{}\"", path.to_string_lossy()),
             None => "# No user config.nu found".to_string(),
         };
+
+        // The rcfile fills this file in before it starts nushell, but nushell
+        // refuses to parse config.nu if a sourced file is missing.
+        let interactive_hook = nu_dir.join("interactive.nu");
+        if !interactive_hook.exists() {
+            std::fs::write(&interactive_hook, "")?;
+        }
 
         // Generate reload hook code. ctx.reload_hook contains the reload file
         // path when reload is enabled, or an empty string when disabled.
@@ -335,6 +347,9 @@ if $__devenv_enable_exit_on_cd_out {{
 # _DEVENV_PATH is a colon-separated string from bash; split into a list.
 $env.PATH = ($env._DEVENV_PATH | split row ":")
 
+# Run `interactiveShell.nu` after the user's configuration.
+source "{interactive_hook}"
+
 # Prepend (devenv) to the prompt.
 # Save the original prompt command before overriding, then wrap it.
 if {prompt_prefix} {{
@@ -346,6 +361,7 @@ if {prompt_prefix} {{
 {reload_code}
 "#,
             user_config_source = user_config_source,
+            interactive_hook = interactive_hook.to_string_lossy(),
             prompt_prefix = ctx.prompt_prefix,
             reload_code = reload_code,
         );

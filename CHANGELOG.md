@@ -2,6 +2,14 @@
 
 ## 2.5.1 (unreleased)
 
+### Improvements
+
+- Added `interactiveShell.bash`, `interactiveShell.zsh`, `interactiveShell.fish` and `interactiveShell.nu` for code that runs only in an interactive `devenv shell`, in the shell you use. `enterShell` always runs in bash, so prompts and aliases set there were lost in other shells ([#3011](https://github.com/cachix/devenv/issues/3011)).
+
+### Bug Fixes
+
+- `starship.enable` now sets up the Starship prompt in zsh, fish and Nushell, not only in bash. It also no longer changes `STARSHIP_SHELL` in the shell that direnv loads the environment into ([#3010](https://github.com/cachix/devenv/issues/3010)).
+
 ## 2.5.0 (2026-12-28)
 
 ### Improvements

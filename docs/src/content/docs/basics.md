@@ -61,6 +61,25 @@ For multiple commands, pipes, or `&&`, use `bash -c`:
 $ devenv shell -- bash -c 'cd src && make'
 ```
 
+## Interactive shells
+
+`enterShell` always runs in bash, also when you use another shell. To set up prompts, aliases or completions,
+use `interactiveShell` with the name of the shell instead:
+
+```nix title="devenv.nix"
+{
+  interactiveShell.bash = "alias ll='ls -la'";
+  interactiveShell.zsh = "alias ll='ls -la'";
+  interactiveShell.fish = "abbr --add ll ls -la";
+  interactiveShell.nu = "alias ll = ls -la";
+}
+```
+
+The code runs after your own shell configuration, and only when `devenv shell` starts that shell interactively.
+It doesn't run for `devenv shell -- <command>`, tasks, or direnv.
+
+`interactiveShell` requires devenv 2.4.1 or newer.
+
 ## Shell prompt
 
 To hide the `(devenv)` prefix, add this to your project's `devenv.yaml` or `devenv.local.yaml`:

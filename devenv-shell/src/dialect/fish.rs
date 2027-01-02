@@ -45,6 +45,9 @@ unset _devenv_before_file
 # Save PATH before fish init potentially modifies it
 export _DEVENV_PATH="$PATH"
 
+# Save `interactiveShell.fish` for devenv.fish to source
+{save_interactive_hook}
+
 # Exec into fish (resolve via PATH if not absolute, since the devenv
 # environment may have added it after this process started)
 if [ ! -x "{target_shell}" ] && ! command -v "{target_shell}" >/dev/null 2>&1; then
@@ -58,6 +61,8 @@ exit 1
 "#,
             env_diff_helpers = ctx.env_diff_helpers,
             env_script_path = ctx.env_script_path.to_string_lossy(),
+            save_interactive_hook =
+                super::save_interactive_hook("fish", &ctx.init_dir.join("interactive.fish")),
             init_dir = ctx.init_dir.to_string_lossy(),
             target_shell = target_shell,
         )
@@ -233,6 +238,11 @@ end
 # _DEVENV_PATH is a colon-separated string from bash; split into fish list.
 set -gx PATH (string split ":" -- $_DEVENV_PATH)
 
+# Run `interactiveShell.fish` after the user's configuration.
+if test -f "{interactive_hook}"
+    source "{interactive_hook}"
+end
+
 # Wrap fish_prompt for devenv reload hooks and prompt prefix.
 if functions -q fish_prompt
     functions -c fish_prompt __devenv_user_fish_prompt
@@ -251,6 +261,7 @@ end
 {reload_hook}
 "#,
             reload_hook = reload_hook,
+            interactive_hook = ctx.init_dir.join("interactive.fish").to_string_lossy(),
             prompt_calls = prompt_calls,
             prompt_prefix = if ctx.prompt_prefix { "(devenv) " } else { "" },
         );

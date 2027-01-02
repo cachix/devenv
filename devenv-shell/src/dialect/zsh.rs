@@ -48,6 +48,9 @@ unset _devenv_before_file
 # Save PATH before zsh init potentially modifies it
 export _DEVENV_PATH="$PATH"
 
+# Save `interactiveShell.zsh` for our .zshrc to source
+{save_interactive_hook}
+
 # Save original ZDOTDIR so zsh init can restore it
 if [ -n "$ZDOTDIR" ]; then
     export _DEVENV_REAL_ZDOTDIR="$ZDOTDIR"
@@ -72,6 +75,8 @@ exit 1
 "#,
             env_diff_helpers = ctx.env_diff_helpers,
             env_script_path = ctx.env_script_path.to_string_lossy(),
+            save_interactive_hook =
+                super::save_interactive_hook("zsh", &zsh_dir.join("interactive.zsh")),
             zsh_dir = zsh_dir_str,
             target_shell = target_shell,
         )
@@ -247,12 +252,16 @@ if [ -n "$__devenv_enable_exit_on_cd_out" ]; then
     unset __devenv_enable_exit_on_cd_out
 fi
 
+# Run `interactiveShell.zsh` after the user's configuration
+[ -f "{interactive_hook}" ] && source "{interactive_hook}"
+
 # Set devenv prompt prefix
 {prompt_prefix}
 
 # Hot-reload hook
 {reload_hook}
 "#,
+            interactive_hook = zsh_dir.join("interactive.zsh").to_string_lossy(),
             prompt_prefix = prompt_prefix,
             reload_hook = reload_hook,
         );
