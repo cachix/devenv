@@ -81,10 +81,14 @@ in
           lib.mapAttrs
             (
               name: value:
+                let
+                  # Only auto-started processes have a devenv-tasks command.
+                  command = if value.start.enable then config.process.taskCommands.${name} else value.exec;
+                in
                 {
-                  # Run through devenv-tasks to support before/after task dependencies
-                  cmd = [ "bash" "-c" config.process.taskCommands.${name} ];
+                  cmd = [ "bash" "-c" command ];
                 }
+                // lib.optionalAttrs (!value.start.enable) { autostart = false; }
                 // lib.optionalAttrs (lib.hasAttr "cwd" value && value.cwd != null) { cwd = value.cwd; }
             )
             config.processes;
