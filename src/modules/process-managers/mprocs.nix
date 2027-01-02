@@ -88,7 +88,10 @@ in
                 {
                   cmd = [ "bash" "-c" command ];
                 }
-                // lib.optionalAttrs (!value.start.enable) { autostart = false; }
+                // lib.optionalAttrs (!value.start.enable) {
+                  autostart = false;
+                  inherit (value) env;
+                }
                 // lib.optionalAttrs (lib.hasAttr "cwd" value && value.cwd != null) { cwd = value.cwd; }
             )
             config.processes;

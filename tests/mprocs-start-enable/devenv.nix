@@ -7,6 +7,7 @@ in
   processes.web.exec = "sleep infinity";
   processes.worker = {
     exec = "echo manual";
+    env.FOO = "bar";
     start.enable = false;
   };
 
@@ -14,6 +15,10 @@ in
     {
       assertion = procs.worker.cmd == [ "bash" "-c" "echo manual" ] && !procs.worker.autostart;
       message = "A disabled process should be available for manual start in mprocs.";
+    }
+    {
+      assertion = procs.worker.env.FOO == "bar";
+      message = "A manually started process should keep its environment in mprocs.";
     }
     {
       assertion =
